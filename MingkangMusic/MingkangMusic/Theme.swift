@@ -174,8 +174,8 @@ enum Toast {
         let w = min(maxW, size.width + 32)
         let h = size.height + 18
         // 浮在「悬浮 Dock + 迷你播放器」上方，避免被挡住
-        // 安全区 + Dock 底距 8 + Dock 高 62 + 间距 10 + 播放器 62 + 留白 14
-        let bottomGap = max(0, window.safeAreaInsets.bottom) + 8 + 62 + 10 + 62 + 14
+        // 安全区 + Dock 底距 4 + Dock 高 62 + 间距 10 + 播放器 62 + 留白 14
+        let bottomGap = max(0, window.safeAreaInsets.bottom) + 4 + 62 + 10 + 62 + 14
         l.frame = CGRect(x: (window.bounds.width - w) / 2,
                          y: max(60, window.bounds.height - bottomGap - h),
                          width: w, height: h)
