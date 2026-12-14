@@ -124,7 +124,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private var lyricBlankTap: UITapGestureRecognizer!
     private var progressTimer: Timer?
     private var lastSec = -1
-    private var lastDur: Double = -1
+    private var lastDur = -1
     private var lyricLoadToken = 0
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
@@ -403,7 +403,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             shownSongKey = key
             updateSong(song)
         }
-        let playing = Player.shared.playing
+        let playing = Player.shared.isActive
         let img = playing ? symbolImage("pause.fill", pointSize: 26, weight: .bold) : symbolImage("play.fill", pointSize: 26, weight: .bold)
         playButton.setImage(img, for: .normal)
         UIView.animate(withDuration: 0.32) {

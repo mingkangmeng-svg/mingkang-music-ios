@@ -82,12 +82,16 @@ final class DownloadManager {
         if meta.pic.isEmpty { meta.pic = pic }
         meta.file = nil
         meta.lyric = nil
-        store.setLocalIndex(stem: stem, song: meta)
-        store.refreshLocalStems()
+        let finalMeta = meta
+        // 本地索引与状态都放在主线程改，避免和界面同时读写 Store 造成崩溃
+        await MainActor.run {
+            store.setLocalIndex(stem: stem, song: finalMeta)
+            store.refreshLocalStems()
+        }
         let outcome = DownloadOutcome(file: audioFile.path,
                                       hasCover: validImage(coverFile.path),
                                       hasLyric: validLyric(lyricFile.path))
-        NotificationCenter.default.post(name: .libraryChanged, object: nil)
+        postOnMain(.libraryChanged)
         return outcome
     }
 
@@ -116,9 +120,13 @@ final class DownloadManager {
                    data.count > 1024, UIImage(data: data) != nil {
                     try? data.write(to: URL(fileURLWithPath: coverPath), options: .atomic)
                     artOk = true
-                    if song.pic.isEmpty, var meta = store.localMeta(stem: s) {
-                        meta.pic = pic
-                        store.setLocalIndex(stem: s, song: meta)
+                    if song.pic.isEmpty {
+                        await MainActor.run {
+                            if var meta = store.localMeta(stem: s) {
+                                meta.pic = pic
+                                store.setLocalIndex(stem: s, song: meta)
+                            }
+                        }
                     }
                 }
             }
@@ -155,7 +163,7 @@ final class DownloadManager {
             if fixed > 0 {
                 Store.shared.refreshLocalStems()
                 Toast.show("已补齐 \(fixed) 首本地歌曲的封面与歌词")
-                NotificationCenter.default.post(name: .libraryChanged, object: nil)
+                postOnMain(.libraryChanged)
             }
         }
     }
@@ -220,7 +228,7 @@ final class DownloadManager {
         }
         store.removeLocalIndex(stem: stem)
         store.refreshLocalStems()
-        NotificationCenter.default.post(name: .libraryChanged, object: nil)
+        postOnMain(.libraryChanged)
         return removed
     }
 

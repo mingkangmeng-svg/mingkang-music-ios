@@ -210,7 +210,7 @@ final class SettingsViewController: BasePageViewController {
 
         let gap = mkSpacer(14)
         stack.addArrangedSubview(gap)
-        let note = mkLabel("明康音乐 iOS 版 1.0.6\n支持网易云与波点两个音源，下载时会把封面与歌词一起保存。",
+        let note = mkLabel("明康音乐 iOS 版 1.0.7\n支持网易云与波点两个音源，下载时会把封面与歌词一起保存。",
                            size: 12, color: .sub, lines: 0)
         stack.addArrangedSubview(note)
     }
@@ -430,7 +430,7 @@ final class AccountViewController: BasePageViewController {
     }
 
     private func accountChanged() {
-        NotificationCenter.default.post(name: .libraryChanged, object: nil)
+        postOnMain(.libraryChanged)
     }
 
     private func reload() {
@@ -843,7 +843,7 @@ final class AccountViewController: BasePageViewController {
             if songs.isEmpty { return }
             await MainActor.run {
                 Store.shared.mergeFavorites(songs)
-                NotificationCenter.default.post(name: .libraryChanged, object: nil)
+                postOnMain(.libraryChanged)
             }
         }
     }

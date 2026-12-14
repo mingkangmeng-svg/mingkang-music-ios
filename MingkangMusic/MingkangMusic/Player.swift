@@ -1,40 +1,58 @@
 import Foundation
+import UIKit
 import AVFoundation
 import MediaPlayer
 
-/// Playback engine: AVPlayer with background audio, lock-screen controls and the same
-/// queue / play-mode rules as the Android MusicService.
-final class Player: NSObject {
+/// 播放引擎：AVPlayer 队列播放 + 后台播放 + 锁屏/控制中心控制。
+///
+/// 线程约定：整个类由 @MainActor 隔离，所有状态变更、通知、锁屏信息更新都在主线程完成。
+///
+/// 这是「点歌就闪退」的根因所在：
+/// 旧实现里 `start()` 用 `Task { await playCurrent() }` 启动播放，而 `playCurrent()`
+/// 是一个 nonisolated 的 async 方法。Swift 会把 nonisolated async 方法调度到全局并发队列，
+/// 于是 `Store` 写入、`.playerState` / `.libraryChanged` 通知、迷你播放器刷新（改 UIImageView、
+/// 重建 stack view）全部跑到后台线程执行，UIKit 在后台线程被改 → EXC_BAD_ACCESS 闪退。
+/// 现在把类整体标记为 @MainActor，网络等耗时操作在 await 时仍然会自动切到后台执行。
+@MainActor
+final class Player {
     static let shared = Player()
 
     let av = AVPlayer()
-    var queue: [Song] = []
-    var index = -1
+    private(set) var queue: [Song] = []
+    private(set) var index = -1
 
     private var statusObs: NSKeyValueObservation?
     private var timeControlObs: NSKeyValueObservation?
     private var endObs: NSObjectProtocol?
     private var failObs: NSObjectProtocol?
-    private var retried = false
-    private var playToken = 0
-    private var artworkKey = ""
-    private var audioInterruptionObs: NSObjectProtocol?
+    private var interruptionObs: NSObjectProtocol?
+    private var routeObs: NSObjectProtocol?
 
-    private override init() {
-        super.init()
+    private var retried = false
+    private var consecutiveFailures = 0
+    private var token = 0
+    private var artworkKey = ""
+
+    private init() {
         av.volume = Float(max(0, min(1, Store.shared.state.settings.volume)))
         av.automaticallyWaitsToMinimizeStalling = true
+        av.actionAtItemEnd = .pause
         setupRemoteCommands()
         observeNotifications()
         observeTimeControl()
     }
 
+    // MARK: - 对外状态
+
     var currentSong: Song? {
-        if index >= 0 && index < queue.count { return queue[index] }
-        return nil
+        guard index >= 0, index < queue.count else { return nil }
+        return queue[index]
     }
 
     var playing: Bool { av.timeControlStatus == .playing }
+
+    /// 给界面用的「正在播（含缓冲中）」，避免缓冲瞬间播放/暂停图标来回跳。
+    var isActive: Bool { av.timeControlStatus != .paused }
 
     var currentTime: Double {
         let s = av.currentTime().seconds
@@ -51,69 +69,126 @@ final class Player: NSObject {
         av.volume = Float(max(0, min(1, v)))
     }
 
-    // MARK: notifications / remote commands
+    /// 确保音频会话可用（回到前台、被来电打断后重新播放都需要）。
+    private func activateSession() {
+        let session = AVAudioSession.sharedInstance()
+        if session.category != .playback {
+            try? session.setCategory(.playback, mode: .default, options: [])
+        }
+        try? session.setActive(true)
+    }
+
+    // MARK: - 通知 / 远程控制
 
     private func observeNotifications() {
         endObs = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime,
                                                         object: nil, queue: .main) { [weak self] note in
-            guard let self = self, let item = note.object as? AVPlayerItem, item === self.av.currentItem else { return }
-            self.next(auto: true)
+            guard let self = self, let item = note.object as? AVPlayerItem else { return }
+            Task { @MainActor in
+                guard self.av.currentItem === item else { return }
+                self.next(auto: true)
+            }
         }
+
         failObs = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime,
                                                          object: nil, queue: .main) { [weak self] note in
-            guard let self = self, let item = note.object as? AVPlayerItem, item === self.av.currentItem else { return }
-            self.handleFailure()
+            guard let self = self, let item = note.object as? AVPlayerItem else { return }
+            Task { @MainActor in
+                guard self.av.currentItem === item else { return }
+                self.handleFailure()
+            }
         }
-        audioInterruptionObs = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification,
-                                                                     object: nil, queue: .main) { [weak self] note in
-            guard let self = self, let info = note.userInfo,
+
+        interruptionObs = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification,
+                                                                 object: nil, queue: .main) { [weak self] note in
+            guard let self = self,
+                  let info = note.userInfo,
                   let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
                   let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
-            if type == .ended {
-                let optsRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-                if AVAudioSession.InterruptionOptions(rawValue: optsRaw).contains(.shouldResume) {
-                    self.av.play()
+            let optsRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let shouldResume = AVAudioSession.InterruptionOptions(rawValue: optsRaw).contains(.shouldResume)
+            Task { @MainActor in
+                if type == .ended {
+                    self.activateSession()
+                    if shouldResume { self.av.play() }
                 }
+                self.postState()
             }
-            self.postState()
+        }
+
+        // 拔耳机自动暂停，避免突然外放。
+        routeObs = NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification,
+                                                           object: nil, queue: .main) { [weak self] note in
+            guard let self = self,
+                  let info = note.userInfo,
+                  let raw = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  let reason = AVAudioSession.RouteChangeReason(rawValue: raw),
+                  reason == .oldDeviceUnavailable else { return }
+            Task { @MainActor in
+                self.av.pause()
+                self.postState()
+            }
         }
     }
 
     private func observeTimeControl() {
         timeControlObs = av.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
-            DispatchQueue.main.async {
-                self?.updateNowPlaying()
-                self?.postState()
+            guard let self = self else { return }
+            Task { @MainActor in
+                self.updateNowPlaying()
+                self.postState()
             }
         }
     }
 
     private func setupRemoteCommands() {
         let cc = MPRemoteCommandCenter.shared()
+
         cc.playCommand.addTarget { [weak self] _ in
-            self?.av.play()
+            guard let self = self else { return .commandFailed }
+            Task { @MainActor in
+                self.activateSession()
+                self.av.play()
+                self.postState()
+            }
             return .success
         }
         cc.pauseCommand.addTarget { [weak self] _ in
-            self?.av.pause()
+            guard let self = self else { return .commandFailed }
+            Task { @MainActor in
+                self.av.pause()
+                self.postState()
+            }
             return .success
         }
         cc.togglePlayPauseCommand.addTarget { [weak self] _ in
             guard let self = self else { return .commandFailed }
-            if self.playing { self.av.pause() } else { self.av.play() }
+            Task { @MainActor in
+                if self.playing {
+                    self.av.pause()
+                } else {
+                    self.activateSession()
+                    self.av.play()
+                }
+                self.postState()
+            }
             return .success
         }
         cc.nextTrackCommand.addTarget { [weak self] _ in
-            self?.next(auto: false)
+            guard let self = self else { return .commandFailed }
+            Task { @MainActor in self.next(auto: false) }
             return .success
         }
         cc.previousTrackCommand.addTarget { [weak self] _ in
-            self?.prev()
+            guard let self = self else { return .commandFailed }
+            Task { @MainActor in self.prev() }
             return .success
         }
         cc.changePlaybackPositionCommand.addTarget { [weak self] event in
-            guard let self = self, let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-            self.seek(to: e.positionTime)
+            guard let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            let position = e.positionTime
+            guard let self = self else { return .commandFailed }
+            Task { @MainActor in self.seek(to: position) }
             return .success
         }
     }
@@ -122,32 +197,35 @@ final class Player: NSObject {
         NotificationCenter.default.post(name: .playerState, object: nil)
     }
 
-    // MARK: queue control
+    // MARK: - 队列控制
 
     func start(queue list: [Song], at startIndex: Int) {
         guard !list.isEmpty else { return }
         queue = list
         index = max(0, min(startIndex, list.count - 1))
+        retried = false
+        consecutiveFailures = 0
         Task { await playCurrent() }
     }
 
     func playCurrent() async {
         guard let song = currentSong else { return }
-        playToken += 1
-        let token = playToken
+        token += 1
+        let myToken = token
         retried = false
+
+        activateSession()
         Store.shared.addRecent(song)
-        NotificationCenter.default.post(name: .libraryChanged, object: nil)
+        postOnMain(.libraryChanged)
         postState()
 
         let item = await makeItem(for: song)
-        guard token == playToken else { return }
+        guard myToken == token else { return }
         guard let item = item else {
-            Toast.show("无法播放：\(song.name)")
             postState()
             return
         }
-        attach(item)
+        attach(item, for: song)
     }
 
     private func makeItem(for song: Song) async -> AVPlayerItem? {
@@ -155,8 +233,11 @@ final class Player: NSObject {
             return AVPlayerItem(url: URL(fileURLWithPath: local))
         }
         do {
-            let urlStr = try await Services.resolveUrl(for: song)
-            guard let url = URL(string: urlStr) else { return nil }
+            let urlString = try await Services.resolveUrl(for: song)
+            guard !urlString.isEmpty, let url = URL(string: urlString) else {
+                Toast.show("这首歌暂时拿不到播放地址")
+                return nil
+            }
             let headers: [String: String] = [
                 "User-Agent": HTTP.UA,
                 "Referer": "https://music.163.com/",
@@ -169,60 +250,90 @@ final class Player: NSObject {
         }
     }
 
-    private func attach(_ item: AVPlayerItem) {
+    private func attach(_ item: AVPlayerItem, for song: Song) {
         statusObs?.invalidate()
         statusObs = nil
         av.replaceCurrentItem(with: item)
-        statusObs = item.observe(\.status, options: [.new, .initial]) { [weak self] it, _ in
-            DispatchQueue.main.async {
-                guard let self = self, self.av.currentItem === it else { return }
-                if it.status == .readyToPlay {
-                    self.av.play()
-                    self.updateNowPlaying()
-                    self.postState()
-                } else if it.status == .failed {
-                    self.handleFailure()
+        if item.status == .readyToPlay { startPlaying() }
+
+        // 只订阅 .new：.initial 会在替换播放项的过程中同步回调，容易造成重入。
+        statusObs = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
+            guard let self = self else { return }
+            Task { @MainActor in
+                guard self.av.currentItem === observed else { return }
+                switch observed.status {
+                case .readyToPlay: self.startPlaying()
+                case .failed: self.handleFailure()
+                default: break
                 }
             }
         }
         updateNowPlaying()
-        loadArtwork(for: currentSong)
+        loadArtwork(for: song)
+    }
+
+    private func startPlaying() {
+        activateSession()
+        av.play()
+        consecutiveFailures = 0
+        updateNowPlaying()
+        postState()
     }
 
     private func handleFailure() {
         guard let song = currentSong else { return }
-        if !retried {
-            retried = true
-            playToken += 1
-            let token = playToken
-            Task {
-                let item = await makeItem(for: song)
-                await MainActor.run {
-                    guard token == self.playToken else { return }
-                    if let item = item {
-                        self.attach(item)
-                    } else {
-                        Toast.show("播放失败，已跳到下一首")
-                        self.next(auto: true)
-                    }
-                }
-            }
+        consecutiveFailures += 1
+        if consecutiveFailures > 3 {
+            consecutiveFailures = 0
+            Toast.show("连续播放失败，请检查网络后重试")
+            postState()
             return
         }
-        Toast.show("播放失败，已跳到下一首")
-        next(auto: true)
+        guard !retried else {
+            Toast.show("播放失败，已跳到下一首")
+            if queue.count > 1 { next(auto: true) }
+            return
+        }
+        retried = true
+        token += 1
+        let myToken = token
+        Task {
+            let item = await self.makeItem(for: song)
+            guard myToken == self.token else { return }
+            if let item = item {
+                self.attach(item, for: song)
+            } else if self.queue.count > 1 {
+                Toast.show("播放失败，已跳到下一首")
+                self.next(auto: true)
+            }
+        }
     }
 
     func toggle() {
-        if queue.isEmpty || index < 0 {
+        guard !queue.isEmpty, index >= 0 else {
             Toast.show("先选一首歌播放")
             return
         }
-        if av.currentItem == nil {
+        guard let item = av.currentItem else {
             Task { await playCurrent() }
             return
         }
-        if playing { av.pause() } else { av.play() }
+        if item.status == .failed {
+            retried = false
+            Task { await playCurrent() }
+            return
+        }
+        if playing {
+            av.pause()
+        } else {
+            activateSession()
+            if item.status == .readyToPlay {
+                av.play()
+            } else {
+                Task { await playCurrent() }
+            }
+        }
+        postState()
     }
 
     func next(auto: Bool) {
@@ -256,11 +367,18 @@ final class Player: NSObject {
     }
 
     func seek(to t: Double) {
-        let target = max(0, t)
-        av.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        guard av.currentItem != nil else { return }
+        let d = duration
+        var target = max(0, t)
+        if d > 0 { target = min(target, max(0, d - 0.3)) }
+        av.seek(to: CMTime(seconds: target, preferredTimescale: 600),
+                toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            guard let self = self else { return }
+            Task { @MainActor in self.updateNowPlaying() }
+        }
     }
 
-    // MARK: lock screen info
+    // MARK: - 锁屏信息
 
     private func updateNowPlaying() {
         guard let song = currentSong else {
@@ -270,15 +388,19 @@ final class Player: NSObject {
         var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
         info[MPMediaItemPropertyTitle] = song.name
         info[MPMediaItemPropertyArtist] = song.artist.isEmpty ? "未知歌手" : song.artist
-        info[MPMediaItemPropertyAlbumTitle] = song.album
-        info[MPMediaItemPropertyPlaybackDuration] = duration
-        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
+        if !song.album.isEmpty { info[MPMediaItemPropertyAlbumTitle] = song.album }
+        let d = duration
+        if d > 0 {
+            info[MPMediaItemPropertyPlaybackDuration] = d
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
+        }
         info[MPNowPlayingInfoPropertyPlaybackRate] = playing ? 1.0 : 0.0
+        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        MPNowPlayingInfoCenter.default().playbackState = playing ? .playing : .paused
     }
 
-    private func loadArtwork(for song: Song?) {
-        guard let song = song else { return }
+    private func loadArtwork(for song: Song) {
         let key = song.key + "|" + song.pic
         if artworkKey == key { return }
         artworkKey = key
@@ -293,13 +415,10 @@ final class Player: NSObject {
                     image = UIImage(data: data)
                 }
             }
-            guard let img = image else { return }
-            await MainActor.run {
-                guard self.artworkKey == key, let cur = self.currentSong, cur.key == song.key else { return }
-                var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-                info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
-                MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-            }
+            guard let img = image, self.artworkKey == key, self.currentSong?.key == song.key else { return }
+            var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         }
     }
 }

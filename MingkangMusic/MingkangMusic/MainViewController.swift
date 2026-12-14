@@ -78,7 +78,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
     // MARK: state
 
-    private var curTab: Tab = .home
+    private var tab: Tab = .home
     private var sub: SubPage? = nil
     private var shown: [Song] = []
     private var dailyCache: [Song]?
@@ -121,7 +121,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         super.viewWillAppear(animated)
         refreshAccountHeader()
         miniPlayer.refresh()
-        if curTab == .mine && sub == nil {
+        if tab == .mine && sub == nil {
             showMineRoot()
         }
     }
@@ -283,13 +283,16 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             if Player.shared.queue.isEmpty { Toast.show("先选一首歌播放") }
             else { Player.shared.next(auto: false) }
         }
-        view.addSubview(miniPlayer)
 
         tabBar.onSelect = { [weak self] i in
             self?.selectTab(Tab(rawValue: i) ?? .home)
         }
         view.addSubview(tabBar)
         tabBar.setSelected(0, animated: false)
+
+        // 先加标签栏再加迷你播放器：播放器永远压在标签栏之上（原来顺序相反，
+        // 半透明的标签栏把播放器下半截「洗白」，看起来两层糊在一起）。
+        view.addSubview(miniPlayer)
     }
 
     // MARK: layout
@@ -307,13 +310,15 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
         var areaX: CGFloat = 0
         var areaW: CGFloat = w
+        let tabH: CGFloat = 54
         if landscape {
             let railW: CGFloat = 92
             tabBar.frame = CGRect(x: safe.left, y: 0, width: railW, height: h)
             areaX = safe.left + railW
             areaW = max(0, w - areaX - safe.right)
         } else {
-            tabBar.frame = CGRect(x: 0, y: h - 54 - safe.bottom, width: w, height: 54 + max(0, safe.bottom))
+            let extra = max(0, safe.bottom)
+            tabBar.frame = CGRect(x: 0, y: h - tabH - extra, width: w, height: tabH + extra)
             areaX = 0
             areaW = w
         }
@@ -331,14 +336,20 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         }
         let scrollTop = searchRow.isHidden ? header.frame.maxY + 4 : searchRow.frame.maxY + 6
 
+        // 迷你播放器固定在标签栏正上方：不再和底部 Dock 重叠。
         let miniH: CGFloat = 62
-        let bottomPad = (landscape ? max(safe.bottom, 8) : safe.bottom) + 4
-        let miniY = h - bottomPad - miniH - 4
+        let tabTop = landscape ? (h - max(safe.bottom, 8)) : tabBar.frame.minY
+        let miniY = tabTop - miniH - 8
+        miniPlayer.isHidden = (miniY < scrollTop + 40)
         miniPlayer.frame = CGRect(x: cx, y: miniY, width: contentW, height: miniH)
-        let scrollBottom = miniY - 4
+
+        let scrollBottom = miniPlayer.isHidden ? tabTop - 8 : miniY - 4
         scrollView.frame = CGRect(x: areaX, y: scrollTop, width: areaW, height: max(0, scrollBottom - scrollTop))
         stackWidth.constant = contentW
         scrollView.verticalScrollIndicatorInsets.bottom = 4
+
+        view.bringSubviewToFront(tabBar)
+        view.bringSubviewToFront(miniPlayer)
     }
 
     // MARK: chrome
@@ -354,13 +365,13 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             case .playlist(_, let name): titleLabel.text = name
             }
         } else {
-            switch curTab {
+            switch tab {
             case .home: titleLabel.text = "首页"
             case .search: titleLabel.text = "搜索"
             case .mine: titleLabel.text = "我的"
             }
         }
-        searchRow.isHidden = (curTab != .search)
+        searchRow.isHidden = (tab != .search)
         view.setNeedsLayout()
     }
 
@@ -409,13 +420,22 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     // MARK: notifications
 
     @objc private func playerStateChanged() {
+        // 兜底：任何来源的通知都只在主线程碰界面
+        guard Thread.isMainThread else {
+            Task { @MainActor [weak self] in self?.playerStateChanged() }
+            return
+        }
         miniPlayer.refresh()
     }
 
     @objc private func libraryChanged() {
+        guard Thread.isMainThread else {
+            Task { @MainActor [weak self] in self?.libraryChanged() }
+            return
+        }
         refreshAccountHeader()
         miniPlayer.refresh()
-        if curTab == .mine && sub == nil {
+        if tab == .mine && sub == nil {
             scheduleMineReload()
         }
     }
@@ -427,7 +447,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         mineReloading = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             guard let self = self else { return }
-            if self.curTab == .mine && self.sub == nil {
+            if self.tab == .mine && self.sub == nil {
                 self.showMineRoot()
             }
             self.mineReloading = false
@@ -437,8 +457,8 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     // MARK: tabs / navigation
 
     private func selectTab(_ t: Tab) {
-        if curTab == t && sub == nil {
-            // Tapping the active curTab returns to its root (search results -> recent searches / hot board).
+        if tab == t && sub == nil {
+            // Tapping the active tab returns to its root (search results -> recent searches / hot board).
             if t == .search {
                 gen += 1
                 searchGen += 1
@@ -446,7 +466,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             }
             return
         }
-        curTab = t
+        tab = t
         sub = nil
         gen += 1
         searchGen += 1
@@ -477,7 +497,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
                 loadDaily()
             }
         case .favorites, .recent, .local, .playlist:
-            curTab = .mine
+            tab = .mine
             sub = nil
             gen += 1
             tabBar.setSelected(Tab.mine.rawValue, animated: false)
@@ -636,7 +656,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             }
             list += (try? await BodianAPI.recommend()) ?? []
             await MainActor.run {
-                guard g == self.gen, self.curTab == .home, self.sub == nil else { return }
+                guard g == self.gen, self.tab == .home, self.sub == nil else { return }
                 if list.isEmpty {
                     let locals = Store.shared.scanLocalSongs()
                     if !locals.isEmpty {
@@ -656,7 +676,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     }
 
     private func loadHot() {
-        guard curTab == .home else { return }
+        guard tab == .home else { return }
         sub = .hot
         refreshChrome()
         let store = Store.shared
@@ -677,12 +697,12 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
                 store.state.hotCache = all
                 store.save()
                 await MainActor.run {
-                    guard g == self.gen, self.curTab == .home, self.sub == .hot else { return }
+                    guard g == self.gen, self.tab == .home, self.sub == .hot else { return }
                     self.renderSongList(all, header: "热歌榜", options: opts)
                 }
             } catch {
                 await MainActor.run {
-                    guard g == self.gen, self.curTab == .home, self.sub == .hot else { return }
+                    guard g == self.gen, self.tab == .home, self.sub == .hot else { return }
                     if store.state.hotCache.isEmpty {
                         let locals = store.scanLocalSongs()
                         if !locals.isEmpty {
@@ -759,7 +779,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         Task {
             let terms = await NeteaseAPI.hotSearch()
             await MainActor.run {
-                guard g == self.gen, self.curTab == .search, self.sub == nil else { return }
+                guard g == self.gen, self.tab == .search, self.sub == nil else { return }
                 for v in box.arrangedSubviews {
                     box.removeArrangedSubview(v)
                     v.removeFromSuperview()
@@ -802,7 +822,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             return
         }
         saveRecentSearch(q)
-        curTab = .search
+        tab = .search
         sub = nil
         gen += 1
         searchGen += 1
@@ -819,7 +839,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             let bd = await bdTask.value
             let list = mergeSearch(net, bd)
             await MainActor.run {
-                guard sg == self.searchGen, self.curTab == .search, self.sub == nil else { return }
+                guard sg == self.searchGen, self.tab == .search, self.sub == nil else { return }
                 if list.isEmpty {
                     self.showMessage("搜索失败，换个关键词试试")
                 } else {
@@ -838,7 +858,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     // MARK: mine
 
     private func showMineRoot() {
-        curTab = .mine
+        tab = .mine
         sub = nil
         refreshChrome()
         clearContent()
@@ -891,7 +911,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         let store = Store.shared
         let cookie = store.state.cookie
         let g = gen
-        let tabAtStart = curTab
+        let tabAtStart = tab
         var uid = store.state.profile?.userId ?? ""
         Task {
             do {
@@ -901,7 +921,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
                 if uid.isEmpty { throw HTTPError("无法获取账号信息") }
                 let lists = try await NeteaseAPI.userPlaylists(uid: uid, cookie: cookie)
                 await MainActor.run {
-                    guard self.curTab == .mine, self.sub == nil, self.gen == g, tabAtStart == .mine,
+                    guard self.tab == .mine, self.sub == nil, self.gen == g, tabAtStart == .mine,
                           hintWrap.superview != nil else { return }
                     let visible = lists.filter { !$0.name.contains("喜欢的音乐") }
                     if visible.isEmpty {
@@ -916,7 +936,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
                 }
             } catch {
                 await MainActor.run {
-                    guard self.curTab == .mine, self.sub == nil, self.gen == g, hintWrap.superview != nil else { return }
+                    guard self.tab == .mine, self.sub == nil, self.gen == g, hintWrap.superview != nil else { return }
                     hint.text = "歌单同步失败，检查网络或重新登录"
                 }
             }
@@ -966,7 +986,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             guard let songs = try? await BodianAPI.likedSongs(), !songs.isEmpty else { return }
             await MainActor.run {
                 Store.shared.mergeFavorites(songs)
-                if self.curTab == .mine && self.sub == nil {
+                if self.tab == .mine && self.sub == nil {
                     self.showMineRoot()
                 }
             }
@@ -974,7 +994,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     }
 
     private func openFavorites() {
-        curTab = .mine
+        tab = .mine
         sub = .favorites
         gen += 1
         refreshChrome()
@@ -989,7 +1009,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     }
 
     private func openRecent() {
-        curTab = .mine
+        tab = .mine
         sub = .recent
         gen += 1
         refreshChrome()
@@ -1003,7 +1023,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     }
 
     private func openLocal() {
-        curTab = .mine
+        tab = .mine
         sub = .local
         gen += 1
         refreshChrome()
@@ -1018,7 +1038,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     }
 
     private func openPlaylist(id: String, name: String) {
-        curTab = .mine
+        tab = .mine
         sub = .playlist(id: id, name: name)
         refreshChrome()
         let g = nextGen()
@@ -1027,7 +1047,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             do {
                 let r = try await NeteaseAPI.playlistSongs(id: id)
                 await MainActor.run {
-                    guard g == self.gen, self.curTab == .mine, self.sub == .playlist(id: id, name: name) else { return }
+                    guard g == self.gen, self.tab == .mine, self.sub == .playlist(id: id, name: name) else { return }
                     if r.songs.isEmpty {
                         self.showMessage("歌单是空的")
                     } else {
@@ -1038,7 +1058,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
                 }
             } catch {
                 await MainActor.run {
-                    guard g == self.gen, self.curTab == .mine else { return }
+                    guard g == self.gen, self.tab == .mine else { return }
                     self.showMessage("歌单加载失败")
                 }
             }

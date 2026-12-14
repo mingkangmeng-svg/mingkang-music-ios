@@ -51,7 +51,7 @@ func mkDivider(inset: CGFloat = 14) -> UIView {
 }
 
 func mkCircleButton(size: CGFloat, bg: UIColor, tint: UIColor, symbol: String, pointSize: CGFloat,
-                    weight: UIImage.SymbolWeight = .semibold) -> UIButton {
+                    weight: UIFont.Weight = .semibold) -> UIButton {
     let b = UIButton(type: .custom)
     b.backgroundColor = bg
     b.tintColor = tint
@@ -62,7 +62,7 @@ func mkCircleButton(size: CGFloat, bg: UIColor, tint: UIColor, symbol: String, p
     return b
 }
 
-func symbolImage(_ name: String, pointSize: CGFloat, weight: UIImage.SymbolWeight = .semibold) -> UIImage? {
+func symbolImage(_ name: String, pointSize: CGFloat, weight: UIFont.Weight = .semibold) -> UIImage? {
     UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight))
 }
 
@@ -79,7 +79,7 @@ final class TapView: UIView {
 }
 
 /// A UILabel that fires a closure when tapped (used for lyric lines: only glyphs react).
-class TapLabel: UILabel {
+final class TapLabel: UILabel {
     var onTap: (() -> Void)?
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -101,6 +101,26 @@ final class ClosureButton: UIButton {
     @objc private func tapped() { onTap?() }
 }
 
+/// 通知统一从主线程发出。
+/// 下载、解析地址等后台任务改完状态后如果直接 post，界面回调会在后台线程里改 UIKit（闪退元凶），
+/// 所以这里统一挪到主线程。
+func postOnMain(_ name: Notification.Name, object: Any? = nil) {
+    if Thread.isMainThread {
+        NotificationCenter.default.post(name: name, object: object)
+    } else {
+        DispatchQueue.main.async { NotificationCenter.default.post(name: name, object: object) }
+    }
+}
+
+/// 当前 key window（iOS 15 之后 UIApplication.shared.windows 已不推荐使用）。
+func mkKeyWindow() -> UIWindow? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    for scene in scenes {
+        if let w = scene.windows.first(where: { $0.isKeyWindow }) { return w }
+    }
+    return scenes.first?.windows.first ?? UIApplication.shared.windows.first
+}
+
 /// Lightweight toast, same look as the phone build: dark rounded label above the mini player.
 enum Toast {
     private static let tag = 0x70A57
@@ -109,7 +129,7 @@ enum Toast {
         else { DispatchQueue.main.async { render(msg) } }
     }
     private static func render(_ msg: String) {
-        guard let window = UIApplication.shared.windows.first(where: { $0.isKeyWindow }) ?? UIApplication.shared.windows.first else { return }
+        guard let window = mkKeyWindow() else { return }
         window.viewWithTag(tag)?.removeFromSuperview()
         let l = UILabel()
         l.tag = tag
@@ -125,7 +145,11 @@ enum Toast {
         let size = l.sizeThatFits(CGSize(width: maxW - 32, height: 200))
         let w = min(maxW, size.width + 32)
         let h = size.height + 18
-        l.frame = CGRect(x: (window.bounds.width - w) / 2, y: window.bounds.height - 120 - h, width: w, height: h)
+        // 浮在「标签栏 + 迷你播放器」上方，避免被挡住
+        let bottomGap = 54 + max(0, window.safeAreaInsets.bottom) + 8 + 62 + 12
+        l.frame = CGRect(x: (window.bounds.width - w) / 2,
+                         y: max(60, window.bounds.height - bottomGap - h),
+                         width: w, height: h)
         l.alpha = 0
         window.addSubview(l)
         UIView.animate(withDuration: 0.2) { l.alpha = 1 }

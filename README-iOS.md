@@ -4,9 +4,21 @@
 
 - 应用名：明康音乐
 - Bundle ID：`com.mingkang.music`
-- 版本：1.0.6 (106)
+- 版本：1.0.7 (107)
 - 最低系统：iOS 14.0
 - 工程文件：`MingkangMusic.xcodeproj`（用 Xcode 打开，已带共享 Scheme `MingkangMusic`）
+
+## 0. 1.0.7 修复了什么
+
+| 问题 | 原因 | 处理 |
+| --- | --- | --- |
+| 点歌播放必闪退 | `Player.start()` 里的 `Task { await playCurrent() }` 调的是 nonisolated 的 async 方法，Swift 会把它调度到全局并发队列：`Store` 写入、`.playerState` / `.libraryChanged` 通知、迷你播放器刷新（改 `UIImageView`、重建 `UIStackView`）全在后台线程执行，UIKit 后台线程被改 → `EXC_BAD_ACCESS` | `Player` 整体改为 `@MainActor`；所有 KVO / 通知 / 遥控回调用 `Task { @MainActor in }` 回到主线程；`Store` 与下载模块的通知统一走 `postOnMain()`；`MainViewController` 的两个通知回调再加一层主线程兜底 |
+| 迷你播放器与底部 Dock 重叠、文字被「洗白」 | 竖屏时迷你播放器按 `安全区底部 + 4` 定位（`y = h-104`），而标签栏从 `h-88` 开始，两者重叠 46pt；且标签栏后添加、半透明，盖住了播放器下半截 | 迷你播放器改为「标签栏顶边 − 8 − 62」定位，永远贴在 Dock 上方；标签栏先添加、播放器后添加并 `bringSubviewToFront`，层级不再互相污染；列表可视区域同步收窄，最后一行不会被挡住 |
+| 播放失败会无限跳歌 | 失败重试与自动下一首没有熔断 | 连续失败 3 次即停止并提示，不再死循环跳歌 |
+| 缓冲瞬间播放/暂停图标乱跳 | 用 `timeControlStatus == .playing` 判断图标 | 新增 `Player.isActive`（含缓冲态），界面图标不再闪 |
+| 锁屏/控制中心信息不刷新 | 只更新了 nowPlayingInfo，没有更新 `playbackState` | 同步 `MPNowPlayingInfoCenter.playbackState`，进度、时长、封面一起刷新 |
+| 拔耳机后突然外放 | 没有处理音频路由变化 | 监听 `routeChangeNotification`，耳机拔出自动暂停 |
+| 后台线程写 `Store` | 下载流程在后台任务里直接改本地索引 | 下载/补封面歌词的状态写入统一 `await MainActor.run` |
 
 > 说明：本工程是在 Linux 环境里手写的，无法在当前环境调用 Xcode 编译/签名，所以交付的是**可直接在 Mac 上打开构建的完整 Xcode 工程源码**，不是已签名的 `.ipa`。下面第 2、3 步在 Mac 上几步即可得到 IPA。
 
@@ -117,3 +129,17 @@ MingkangMusic/
 - **波点歌曲不能播放**：未登录时波点只给部分歌曲试听权限；在「我的 → 设置 → 账号与登录」扫码登录波点，或优先播放与网易云匹配的版本。
 - **下载的歌曲在哪里**：系统「文件」App → 浏览 → 我的 iPhone → 明康音乐 → Music，里面有 mp3、jpg、lrc 和 index.json。
 - **锁屏没有封面/歌词**：锁屏控制依赖系统「音乐」的正在播放信息，封面异步加载，稍等一两秒即可。
+
+## 7. 1.0.7 改动清单（按文件）
+
+| 文件 | 改动 |
+| --- | --- |
+| `Player.swift` | 重写为 `@MainActor`；KVO / 通知 / 遥控命令全部回到主线程；播放项只订阅 `.status` 的 `.new`（去掉 `.initial` 的同步重入）；新增 `activateSession()`、`isActive`、连续失败熔断、耳机拔出暂停、`playbackState` 同步；`seek` 增加时长钳制 |
+| `MainViewController.swift` | 迷你播放器改为贴在标签栏上方布局，标签栏/播放器层级与添加顺序修正，列表可视区域同步收窄；`.playerState` / `.libraryChanged` 回调增加主线程兜底 |
+| `Theme.swift` | 新增 `postOnMain()`（通知统一主线程发出）、`mkKeyWindow()`（iOS 15 起的 key window 取法）；Toast 浮到「标签栏 + 播放器」上方 |
+| `Store.swift` / `Downloads.swift` / `Pages.swift` | 所有 `.libraryChanged` 改走 `postOnMain()`；下载与补封面写本地索引改到主线程（`MainActor.run`） |
+| `UIComponents.swift` | 迷你播放器用 `Player.isActive` 决定播放/暂停图标，`shadowPath` 跟随圆角 |
+| `PlayerViewController.swift` | 同步使用 `isActive`，缓冲时图标不再闪 |
+| `Info.plist` / `Pages.swift` | 版本号 1.0.7 (107) |
+
+> 构建方式与 1.0.6 完全一致，见第 2、3 节。

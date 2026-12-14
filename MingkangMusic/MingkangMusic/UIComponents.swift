@@ -498,6 +498,7 @@ final class MiniPlayerView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let w = bounds.width, h = bounds.height
+        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
         cover.frame = CGRect(x: 8, y: (h - 46) / 2, width: 46, height: 46)
         let nextW: CGFloat = 44
         let playW: CGFloat = 48
@@ -522,7 +523,7 @@ final class MiniPlayerView: UIView {
         let artist = song.artist.isEmpty ? "未知歌手" : song.artist
         if artistLabel.text != artist { artistLabel.text = artist }
         Services.loadCover(for: song, into: cover, size: 120)
-        let playing = Player.shared.playing
+        let playing = Player.shared.isActive
         playButton.setImage(symbolImage(playing ? "pause.circle.fill" : "play.circle.fill",
                                         pointSize: 36, weight: .bold), for: .normal)
     }

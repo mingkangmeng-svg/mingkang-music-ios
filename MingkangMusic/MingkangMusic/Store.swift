@@ -154,7 +154,7 @@ final class Store {
         if on { list.insert(song, at: 0) }
         state.favorites = list
         save()
-        NotificationCenter.default.post(name: .libraryChanged, object: nil)
+        postOnMain(.libraryChanged)
         return on
     }
 
