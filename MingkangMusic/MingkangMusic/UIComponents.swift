@@ -748,7 +748,7 @@ final class TabBarView: UIView, UIGestureRecognizerDelegate {
 
     // MARK: drag
 
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard let p = gestureRecognizer as? UIPanGestureRecognizer else { return true }
         let t = p.translation(in: self)
         if t == .zero { return true }
