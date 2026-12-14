@@ -51,7 +51,7 @@ func mkDivider(inset: CGFloat = 14) -> UIView {
 }
 
 func mkCircleButton(size: CGFloat, bg: UIColor, tint: UIColor, symbol: String, pointSize: CGFloat,
-                    weight: UIFont.Weight = .semibold) -> UIButton {
+                    weight: UIImage.SymbolWeight = .semibold) -> UIButton {
     let b = UIButton(type: .custom)
     b.backgroundColor = bg
     b.tintColor = tint
@@ -62,7 +62,7 @@ func mkCircleButton(size: CGFloat, bg: UIColor, tint: UIColor, symbol: String, p
     return b
 }
 
-func symbolImage(_ name: String, pointSize: CGFloat, weight: UIFont.Weight = .semibold) -> UIImage? {
+func symbolImage(_ name: String, pointSize: CGFloat, weight: UIImage.SymbolWeight = .semibold) -> UIImage? {
     UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight))
 }
 
@@ -79,7 +79,7 @@ final class TapView: UIView {
 }
 
 /// A UILabel that fires a closure when tapped (used for lyric lines: only glyphs react).
-final class TapLabel: UILabel {
+class TapLabel: UILabel {
     var onTap: (() -> Void)?
     override init(frame: CGRect) {
         super.init(frame: frame)
