@@ -4,7 +4,7 @@
 
 - 应用名：明康音乐
 - Bundle ID：`com.mingkang.music`
-- 版本：1.0.7 (107)
+- 版本：1.0.8 (108)
 - 最低系统：iOS 14.0
 - 工程文件：`MingkangMusic.xcodeproj`（用 Xcode 打开，已带共享 Scheme `MingkangMusic`）
 
@@ -143,3 +143,26 @@ MingkangMusic/
 | `Info.plist` / `Pages.swift` | 版本号 1.0.7 (107) |
 
 > 构建方式与 1.0.6 完全一致，见第 2、3 节。
+
+
+## 8. 1.0.8 改动清单：适配 iOS 26/27 液态玻璃 Dock
+
+### 效果
+
+- **悬浮胶囊 Dock（竖屏）**：不再是贴底的整条白栏，改成左右留 18pt、离安全区 8pt 的悬浮胶囊（高 62、最大宽 380），带柔和投影，列表从它后面透过去。
+- **横屏左侧导轨**：同样改成悬浮玻璃胶囊，垂直居中，列表区域自动让开。
+- **真液态玻璃材质**：iOS 26+ 自动使用系统 `UIGlassEffect`（`isInteractive = true`，按压/拖动有高光和液态反馈）；选中项是一块带主色 tint 的玻璃「镜片」，切换时用弹簧动画滑过去；支持在 Dock 上左右（横屏上下）拖动，镜片跟手，松手吸附到最近的标签。
+- **图标 + 文字**：三个标签改为 SF Symbols（house.fill / magnifyingglass / person.fill）+ 10.5pt 标签，选中为主色、未选中为灰色；按下图标有缩放回弹和触感反馈。
+- **低版本降级**：iOS 14–25 上退回 `UIBlurEffect(.systemThinMaterialLight)` + 半透明白 + 白色描边 + 胶囊镜片，观感一致，不会出现空白栏。
+- **衔接调整**：迷你播放器改为停在悬浮 Dock 上方 10pt；Toast 上移到「Dock + 播放器」之上；列表高度铺到屏幕底部并用 `contentInset` 留出底部空间，最后一行仍可完整滚出。
+
+### 按文件
+
+| 文件 | 改动 |
+| --- | --- |
+| `Theme.swift` | 新增 `LiquidGlass`：运行时按类名取 `UIGlassEffect`（先判断 setter 再 KVC 赋值），老 SDK 也能编译；Toast 底部避让高度改为按悬浮 Dock 计算 |
+| `UIComponents.swift` | 重写 `TabBarView`：玻璃底、选中镜片、图标按钮、拖动切换、按压回弹；新增 `TabItemButton` |
+| `MainViewController.swift` | Dock 改为悬浮胶囊 / 左侧悬浮导轨布局；迷你播放器与列表对齐新 Dock；列表延伸到底部并设置 `contentInset` |
+| `Info.plist` / `Pages.swift` | 版本号 1.0.8 (108) |
+
+> 构建方式不变。`LiquidGlass` 用运行时反射调用系统类，无需改部署目标（仍为 iOS 14.0），也不依赖 Xcode 版本；在 iOS 26+ 真机上会自动启用系统玻璃，在模拟器/旧系统上走毛玻璃降级。

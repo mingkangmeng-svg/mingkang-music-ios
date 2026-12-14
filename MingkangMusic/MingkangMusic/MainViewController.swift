@@ -310,15 +310,25 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
         var areaX: CGFloat = 0
         var areaW: CGFloat = w
-        let tabH: CGFloat = 54
+        let dockH: CGFloat = 62
         if landscape {
-            let railW: CGFloat = 92
-            tabBar.frame = CGRect(x: safe.left, y: 0, width: railW, height: h)
-            areaX = safe.left + railW
+            // 横屏：左侧悬浮胶囊导轨，垂直居中
+            let railW: CGFloat = 80
+            let railH: CGFloat = 226
+            let railX = safe.left + 10
+            let topIn = max(safe.top, 8)
+            let botIn = max(safe.bottom, 8)
+            let railY = topIn + max(0, (h - topIn - botIn - railH) / 2)
+            tabBar.frame = CGRect(x: railX, y: railY, width: railW, height: railH)
+            areaX = railX + railW
             areaW = max(0, w - areaX - safe.right)
         } else {
-            let extra = max(0, safe.bottom)
-            tabBar.frame = CGRect(x: 0, y: h - tabH - extra, width: w, height: tabH + extra)
+            // 竖屏：底部悬浮液态玻璃胶囊 Dock，左右留边、悬在安全区上方
+            let side: CGFloat = 18
+            let dockW = min(max(240, w - side * 2), 380)
+            tabBar.frame = CGRect(x: (w - dockW) / 2,
+                                  y: h - safe.bottom - 8 - dockH,
+                                  width: dockW, height: dockH)
             areaX = 0
             areaW = w
         }
@@ -336,17 +346,21 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         }
         let scrollTop = searchRow.isHidden ? header.frame.maxY + 4 : searchRow.frame.maxY + 6
 
-        // 迷你播放器固定在标签栏正上方：不再和底部 Dock 重叠。
+        // 迷你播放器停在 Dock 上方（横屏 Dock 在左侧，所以以底边为基准）
         let miniH: CGFloat = 62
-        let tabTop = landscape ? (h - max(safe.bottom, 8)) : tabBar.frame.minY
-        let miniY = tabTop - miniH - 8
+        let bottomEdge = landscape ? (h - max(safe.bottom, 8)) : tabBar.frame.minY
+        let miniY = bottomEdge - miniH - 10
         miniPlayer.isHidden = (miniY < scrollTop + 40)
         miniPlayer.frame = CGRect(x: cx, y: miniY, width: contentW, height: miniH)
 
-        let scrollBottom = miniPlayer.isHidden ? tabTop - 8 : miniY - 4
-        scrollView.frame = CGRect(x: areaX, y: scrollTop, width: areaW, height: max(0, scrollBottom - scrollTop))
+        // 列表一直铺到屏幕底部，从悬浮 Dock 后面透过去（液态玻璃才有东西可「磨」），
+        // 再用 contentInset 把最后一行顶到播放器上方，最后一项仍然能完整滚出来。
+        let overlayTop = miniPlayer.isHidden ? (bottomEdge - 4) : (miniY - 4)
+        let bottomInset = max(0, h - overlayTop)
+        scrollView.frame = CGRect(x: areaX, y: scrollTop, width: areaW, height: max(0, h - scrollTop))
+        scrollView.contentInset.bottom = bottomInset
+        scrollView.verticalScrollIndicatorInsets.bottom = bottomInset
         stackWidth.constant = contentW
-        scrollView.verticalScrollIndicatorInsets.bottom = 4
 
         view.bringSubviewToFront(tabBar)
         view.bringSubviewToFront(miniPlayer)

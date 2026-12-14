@@ -529,84 +529,271 @@ final class MiniPlayerView: UIView {
     }
 }
 
-// MARK: - tab bar (bottom in portrait, left rail in landscape)
+// MARK: - tab bar (liquid glass dock: floating pill in portrait, floating rail in landscape)
 
-final class TabBarView: UIView {
-    var onSelect: ((Int) -> Void)?
-    private let titles = ["首页", "搜索", "我的"]
-    private var buttons: [UIButton] = []
-    private let indicator = UIView()
-    private let topLine = UIView()
-    var selected = 0
-    var vertical = false { didSet { updateStyle() } }
+/// 单个 Dock 按钮：图标在上、文字在下，自己排版（不用已废弃的 imageEdgeInsets）。
+final class TabItemButton: UIButton {
+    private let iconView = UIImageView()
+    private let textLabel = UILabel()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = UIColor(hex: 0xFFFFFF, alpha: 0.88)
-        topLine.backgroundColor = .line
-        addSubview(topLine)
-        for (i, t) in titles.enumerated() {
-            let b = UIButton(type: .custom)
-            b.setTitle(t, for: .normal)
-            b.titleLabel?.font = .systemFont(ofSize: 16, weight: .bold)
-            b.addAction(UIAction { [weak self] _ in self?.onSelect?(i) }, for: .touchUpInside)
-            addSubview(b)
-            buttons.append(b)
+        iconView.contentMode = .scaleAspectFit
+        iconView.isUserInteractionEnabled = false
+        textLabel.textAlignment = .center
+        textLabel.isUserInteractionEnabled = false
+        addSubview(iconView)
+        addSubview(textLabel)
+        // 按压回弹，给一点「液态」手感
+        addAction(UIAction { [weak self] _ in self?.pressDown() }, for: .touchDown)
+        for e in [UIControl.Event.touchUpInside, .touchUpOutside, .touchCancel] {
+            addAction(UIAction { [weak self] _ in self?.pressUp() }, for: e)
         }
-        indicator.backgroundColor = .accent
-        indicator.layer.cornerRadius = 1.5
-        addSubview(indicator)
-        updateStyle()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:)") }
 
-    private func updateStyle() {
-        for (i, b) in buttons.enumerated() {
-            let on = i == selected
-            b.setTitleColor(on ? (vertical ? .accent : .inkStrong) : .sub, for: .normal)
-            b.titleLabel?.font = .systemFont(ofSize: vertical ? 14 : 16, weight: .bold)
-            b.backgroundColor = vertical && on ? .pill : .clear
-            b.layer.cornerRadius = vertical ? 14 : 0
-        }
-        indicator.isHidden = vertical
-        topLine.isHidden = vertical
+    func apply(title: String, symbol: String, on: Bool) {
+        textLabel.text = title
+        textLabel.font = .systemFont(ofSize: 10.5, weight: on ? .bold : .semibold)
+        let tint: UIColor = on ? .accent : .sub
+        textLabel.textColor = tint
+        iconView.tintColor = tint
+        let cfg = UIImage.SymbolConfiguration(pointSize: on ? 20 : 19, weight: on ? .semibold : .medium)
+        iconView.image = UIImage(systemName: symbol, withConfiguration: cfg)
         setNeedsLayout()
     }
 
-    func setSelected(_ index: Int, animated: Bool) {
-        selected = index
-        updateStyle()
-        layoutIndicator(animated: animated)
+    private func pressDown() {
+        UIView.animate(withDuration: 0.16, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+            self.iconView.transform = CGAffineTransform(scaleX: 0.88, y: 0.88)
+            self.textLabel.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+            self.alpha = 0.72
+        }
     }
-
-    private func layoutIndicator(animated: Bool) {
-        guard !vertical, bounds.width > 0 else { return }
-        let cell = bounds.width / 3
-        let target = CGAffineTransform(translationX: cell * CGFloat(selected) + (cell - 22) / 2, y: 0)
-        if animated {
-            UIView.animate(withDuration: 0.32, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
-                self.indicator.transform = target
-            }
-        } else {
-            indicator.transform = target
+    private func pressUp() {
+        UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.6, initialSpringVelocity: 0.6,
+                       options: [.allowUserInteraction]) {
+            self.iconView.transform = .identity
+            self.textLabel.transform = .identity
+            self.alpha = 1
         }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         let w = bounds.width, h = bounds.height
-        if vertical {
-            for (i, b) in buttons.enumerated() {
-                b.frame = CGRect(x: 10, y: 24 + CGFloat(i) * 52, width: 72, height: 46)
+        let iconSide: CGFloat = 24
+        let labelH: CGFloat = 13
+        let gap: CGFloat = 3
+        let top = (h - (iconSide + gap + labelH)) / 2
+        iconView.frame = CGRect(x: (w - iconSide) / 2, y: top, width: iconSide, height: iconSide)
+        textLabel.frame = CGRect(x: 0, y: iconView.frame.maxY + gap, width: w, height: labelH)
+    }
+}
+
+final class TabBarView: UIView, UIGestureRecognizerDelegate {
+    var onSelect: ((Int) -> Void)?
+    private let titles = ["首页", "搜索", "我的"]
+    private let symbols = ["house.fill", "magnifyingglass", "person.fill"]
+    private var buttons: [TabItemButton] = []
+    private let glassView = UIVisualEffectView()
+    private let indicator = UIView()
+    private var lensGlass: UIVisualEffectView?
+    private var pan: UIPanGestureRecognizer!
+    private var dragging = false
+    private let feedback = UISelectionFeedbackGenerator()
+    var selected = 0
+    var vertical = false { didSet { updateStyle() } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        clipsToBounds = false
+
+        // 玻璃材质：iOS 26+ 用系统 Liquid Glass；低版本退回毛玻璃 + 半透明白 + 描边
+        if LiquidGlass.available, let eff = LiquidGlass.effect(interactive: true) {
+            glassView.effect = eff
+        } else {
+            glassView.effect = UIBlurEffect(style: .systemThinMaterialLight)
+            glassView.contentView.backgroundColor = UIColor(hex: 0xFFFFFF, alpha: 0.58)
+            glassView.layer.borderWidth = 0.8
+            glassView.layer.borderColor = UIColor(hex: 0xFFFFFF, alpha: 0.8).cgColor
+        }
+        // 保留交互开关，UIGlassEffect(isInteractive) 需要拿到触摸才有按压高光反馈；
+        // 按钮在它上层，点击仍由按钮接收，拖动由 TabBarView 的手势统一处理。
+        glassView.isUserInteractionEnabled = true
+        glassView.clipsToBounds = true
+        glassView.layer.cornerCurve = .continuous
+        addSubview(glassView)
+
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = LiquidGlass.available ? 0.16 : 0.12
+        layer.shadowRadius = 16
+        layer.shadowOffset = CGSize(width: 0, height: 8)
+
+        // 选中镜片：iOS 26+ 是一块带主色 tint 的玻璃，低版本是主色半透明胶囊
+        indicator.isUserInteractionEnabled = false
+        indicator.layer.cornerCurve = .continuous
+        if LiquidGlass.available,
+           let lens = LiquidGlass.effect(interactive: false, tint: UIColor.accent.withAlphaComponent(0.16)) {
+            let lv = UIVisualEffectView(effect: lens)
+            lv.isUserInteractionEnabled = false
+            lv.clipsToBounds = true
+            lv.layer.cornerCurve = .continuous
+            indicator.addSubview(lv)
+            lensGlass = lv
+            indicator.backgroundColor = .clear
+        } else {
+            indicator.backgroundColor = UIColor.accent.withAlphaComponent(0.12)
+            indicator.layer.borderWidth = 1
+            indicator.layer.borderColor = UIColor(hex: 0xFFFFFF, alpha: 0.55).cgColor
+        }
+        addSubview(indicator)
+
+        for (i, t) in titles.enumerated() {
+            let b = TabItemButton(type: .custom)
+            b.apply(title: t, symbol: symbols[i], on: i == selected)
+            b.addAction(UIAction { [weak self] _ in self?.onSelect?(i) }, for: .touchUpInside)
+            addSubview(b)
+            buttons.append(b)
+        }
+
+        // 在 Dock 上左右（横屏上下）拖动可直接切换标签，镜片跟手
+        pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
+        pan.delegate = self
+        pan.cancelsTouchesInView = false
+        pan.maximumNumberOfTouches = 1
+        addGestureRecognizer(pan)
+
+        updateStyle()
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:)") }
+
+    private func updateStyle() {
+        for (i, b) in buttons.enumerated() {
+            b.apply(title: titles[i], symbol: symbols[i], on: i == selected)
+        }
+        setNeedsLayout()
+    }
+
+    func setSelected(_ index: Int, animated: Bool) {
+        let changed = index != selected
+        selected = index
+        updateStyle()
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        if changed { feedback.selectionChanged() }
+        let target = indicatorFrame(for: index)
+        if animated {
+            UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.78, initialSpringVelocity: 0.45,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) {
+                self.indicator.frame = target
             }
         } else {
-            let cell = w / 3
+            indicator.frame = target
+        }
+    }
+
+    private func indicatorFrame(for index: Int) -> CGRect {
+        let pad: CGFloat = 6
+        let w = bounds.width, h = bounds.height
+        if vertical {
+            let cellH = max(1, (h - pad * 2) / 3)
+            return CGRect(x: 5, y: pad + cellH * CGFloat(index) + 2,
+                          width: max(0, w - 10), height: max(0, cellH - 4))
+        }
+        let cellW = max(1, w / 3)
+        return CGRect(x: cellW * CGFloat(index) + 5, y: pad,
+                      width: max(0, cellW - 10), height: max(0, h - pad * 2))
+    }
+
+    private func animateIndicator(to index: Int) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.78, initialSpringVelocity: 0.45,
+                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.indicator.frame = self.indicatorFrame(for: index)
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width, h = bounds.height
+        guard w > 0, h > 0 else { return }
+
+        glassView.frame = bounds
+        let radius = min(w, h) / 2
+        glassView.layer.cornerRadius = radius
+        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: radius).cgPath
+
+        let pad: CGFloat = 6
+        if vertical {
+            let cellH = (h - pad * 2) / 3
             for (i, b) in buttons.enumerated() {
-                b.frame = CGRect(x: cell * CGFloat(i), y: 0, width: cell, height: min(h, 50))
+                b.frame = CGRect(x: 4, y: pad + cellH * CGFloat(i), width: w - 8, height: cellH)
             }
-            indicator.frame = CGRect(x: 0, y: 0, width: 22, height: 3)
-            layoutIndicator(animated: false)
-            topLine.frame = CGRect(x: 0, y: 0, width: w, height: 1)
+        } else {
+            let cellW = w / 3
+            for (i, b) in buttons.enumerated() {
+                b.frame = CGRect(x: cellW * CGFloat(i), y: pad, width: cellW, height: h - pad * 2)
+            }
+        }
+
+        let f = indicatorFrame(for: selected)
+        if !dragging { indicator.frame = f }
+        indicator.layer.cornerRadius = f.height / 2
+        if let lv = lensGlass {
+            lv.frame = indicator.bounds
+            lv.layer.cornerRadius = indicator.layer.cornerRadius
+        }
+    }
+
+    // MARK: drag
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let p = gestureRecognizer as? UIPanGestureRecognizer else { return true }
+        let t = p.translation(in: self)
+        if t == .zero { return true }
+        return vertical ? abs(t.y) >= abs(t.x) : abs(t.x) >= abs(t.y)
+    }
+
+    @objc private func panned(_ g: UIPanGestureRecognizer) {
+        let w = bounds.width, h = bounds.height
+        guard w > 0, h > 0 else { return }
+        let loc = g.location(in: self)
+        switch g.state {
+        case .began:
+            dragging = true
+            indicator.layer.removeAllAnimations()
+        case .changed:
+            var f = indicator.frame
+            if vertical {
+                let minY = 6 + f.height / 2
+                let maxY = h - 6 - f.height / 2
+                let y = min(max(loc.y, minY - 8), maxY + 8)
+                f.origin.y = y - f.height / 2
+            } else {
+                let minX = 5 + f.width / 2
+                let maxX = w - 5 - f.width / 2
+                let x = min(max(loc.x, minX - 8), maxX + 8)
+                f.origin.x = x - f.width / 2
+            }
+            indicator.frame = f
+        case .ended, .cancelled:
+            dragging = false
+            let idx: Int
+            if vertical {
+                idx = min(2, max(0, Int(loc.y / max(1, h / 3))))
+            } else {
+                idx = min(2, max(0, Int(loc.x / max(1, w / 3))))
+            }
+            let changed = idx != selected
+            selected = idx
+            updateStyle()
+            if changed { feedback.selectionChanged() }
+            animateIndicator(to: selected)
+            if changed { onSelect?(selected) }
+        default:
+            dragging = false
+            indicator.frame = indicatorFrame(for: selected)
         }
     }
 }

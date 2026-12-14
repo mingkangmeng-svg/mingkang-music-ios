@@ -121,6 +121,34 @@ func mkKeyWindow() -> UIWindow? {
     return scenes.first?.windows.first ?? UIApplication.shared.windows.first
 }
 
+/// iOS 26 起的 Liquid Glass 兼容层。
+/// 运行时按类名取 `UIGlassEffect`：部署目标还是 iOS 14，老版本 Xcode SDK 也能正常编译，
+/// 真机 iOS 26+ 自动用上系统玻璃材质，低版本走下面的毛玻璃降级。
+enum LiquidGlass {
+    static let available: Bool = {
+        if #available(iOS 26.0, *) {
+            return NSClassFromString("UIGlassEffect") != nil
+        }
+        return false
+    }()
+
+    /// 生成一块玻璃效果。`interactive` 打开后会有按压高光、跟随手指的液态反馈。
+    static func effect(interactive: Bool = false, tint: UIColor? = nil) -> UIVisualEffect? {
+        guard #available(iOS 26.0, *),
+              let cls = NSClassFromString("UIGlassEffect") as? NSObject.Type else { return nil }
+        let obj = cls.init()
+        if interactive { set(obj, selector: "setInteractive:", key: "interactive", value: true) }
+        if let tint = tint { set(obj, selector: "setTintColor:", key: "tintColor", value: tint) }
+        return obj as? UIVisualEffect
+    }
+
+    /// 先确认 setter 存在再用 KVC 赋值，避免系统版本差异导致崩溃。
+    private static func set(_ obj: NSObject, selector: String, key: String, value: Any) {
+        guard obj.responds(to: NSSelectorFromString(selector)) else { return }
+        obj.setValue(value, forKey: key)
+    }
+}
+
 /// Lightweight toast, same look as the phone build: dark rounded label above the mini player.
 enum Toast {
     private static let tag = 0x70A57
@@ -145,8 +173,9 @@ enum Toast {
         let size = l.sizeThatFits(CGSize(width: maxW - 32, height: 200))
         let w = min(maxW, size.width + 32)
         let h = size.height + 18
-        // 浮在「标签栏 + 迷你播放器」上方，避免被挡住
-        let bottomGap = 54 + max(0, window.safeAreaInsets.bottom) + 8 + 62 + 12
+        // 浮在「悬浮 Dock + 迷你播放器」上方，避免被挡住
+        // 安全区 + Dock 底距 8 + Dock 高 62 + 间距 10 + 播放器 62 + 留白 14
+        let bottomGap = max(0, window.safeAreaInsets.bottom) + 8 + 62 + 10 + 62 + 14
         l.frame = CGRect(x: (window.bounds.width - w) / 2,
                          y: max(60, window.bounds.height - bottomGap - h),
                          width: w, height: h)
