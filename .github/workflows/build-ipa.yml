@@ -1,0 +1,42 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build unsigned app
+        run: |
+          xcodebuild \
+            -project MingkangMusic/MingkangMusic.xcodeproj \
+            -scheme MingkangMusic \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          APP_PATH=$(find build/Build/Products -name '*.app' -type d | head -n 1)
+          echo "app: $APP_PATH"
+          cp -R "$APP_PATH" Payload/
+          zip -qry MingkangMusic-unsigned.ipa Payload
+          ls -lh MingkangMusic-unsigned.ipa
+          unzip -l MingkangMusic-unsigned.ipa | head -40
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MingkangMusic-unsigned-ipa
+          path: MingkangMusic-unsigned.ipa
+          retention-days: 14

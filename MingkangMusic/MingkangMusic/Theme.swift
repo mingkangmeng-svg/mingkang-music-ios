@@ -1,0 +1,141 @@
+import UIKit
+
+extension UIColor {
+    convenience init(hex: UInt32, alpha: CGFloat = 1) {
+        let r = CGFloat((hex >> 16) & 0xFF) / 255.0
+        let g = CGFloat((hex >> 8) & 0xFF) / 255.0
+        let b = CGFloat(hex & 0xFF) / 255.0
+        self.init(red: r, green: g, blue: b, alpha: alpha)
+    }
+    static let page = UIColor(hex: 0xF7F7FA)
+    static let card = UIColor(hex: 0xFFFFFF)
+    static let ink = UIColor(hex: 0x1C1C1E)
+    static let inkStrong = UIColor(hex: 0x000000)
+    static let sub = UIColor(hex: 0x8E8E93)
+    static let faint = UIColor(hex: 0xC7C7CC)
+    static let lyricIdle = UIColor(hex: 0xAEAEB2)
+    static let hair = UIColor(hex: 0xEBEBF0)
+    static let line = UIColor(hex: 0xE5E5EA)
+    static let soft = UIColor(hex: 0xF2F2F7)
+    static let accent = UIColor(hex: 0xFC3C44)
+    static let pill = UIColor(hex: 0xFFE9EA)
+    static let green = UIColor(hex: 0x34C759)
+}
+
+func mkLabel(_ text: String = "", size: CGFloat, weight: UIFont.Weight = .regular,
+             color: UIColor = .ink, lines: Int = 1) -> UILabel {
+    let l = UILabel()
+    l.text = text
+    l.font = .systemFont(ofSize: size, weight: weight)
+    l.textColor = color
+    l.numberOfLines = lines
+    l.lineBreakMode = .byTruncatingTail
+    return l
+}
+
+func mkDivider(inset: CGFloat = 14) -> UIView {
+    let wrap = UIView()
+    wrap.backgroundColor = .clear
+    let line = UIView()
+    line.backgroundColor = UIColor(hex: 0x000000, alpha: 0.08)
+    line.translatesAutoresizingMaskIntoConstraints = false
+    wrap.addSubview(line)
+    NSLayoutConstraint.activate([
+        wrap.heightAnchor.constraint(equalToConstant: 1),
+        line.leadingAnchor.constraint(equalTo: wrap.leadingAnchor, constant: inset),
+        line.trailingAnchor.constraint(equalTo: wrap.trailingAnchor),
+        line.topAnchor.constraint(equalTo: wrap.topAnchor),
+        line.bottomAnchor.constraint(equalTo: wrap.bottomAnchor),
+    ])
+    return wrap
+}
+
+func mkCircleButton(size: CGFloat, bg: UIColor, tint: UIColor, symbol: String, pointSize: CGFloat,
+                    weight: UIFont.Weight = .semibold) -> UIButton {
+    let b = UIButton(type: .custom)
+    b.backgroundColor = bg
+    b.tintColor = tint
+    b.layer.cornerRadius = size / 2
+    b.frame = CGRect(x: 0, y: 0, width: size, height: size)
+    let cfg = UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+    b.setImage(UIImage(systemName: symbol, withConfiguration: cfg), for: .normal)
+    return b
+}
+
+func symbolImage(_ name: String, pointSize: CGFloat, weight: UIFont.Weight = .semibold) -> UIImage? {
+    UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight))
+}
+
+/// A plain UIView that fires a closure when tapped.
+final class TapView: UIView {
+    var onTap: (() -> Void)?
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let g = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+        addGestureRecognizer(g)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:)") }
+    @objc private func handleTap() { onTap?() }
+}
+
+/// A UILabel that fires a closure when tapped (used for lyric lines: only glyphs react).
+final class TapLabel: UILabel {
+    var onTap: (() -> Void)?
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = true
+        let g = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+        addGestureRecognizer(g)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:)") }
+    @objc private func handleTap() { onTap?() }
+}
+
+final class ClosureButton: UIButton {
+    var onTap: (() -> Void)?
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        addTarget(self, action: #selector(tapped), for: .touchUpInside)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:)") }
+    @objc private func tapped() { onTap?() }
+}
+
+/// Lightweight toast, same look as the phone build: dark rounded label above the mini player.
+enum Toast {
+    private static let tag = 0x70A57
+    static func show(_ msg: String) {
+        if Thread.isMainThread { render(msg) }
+        else { DispatchQueue.main.async { render(msg) } }
+    }
+    private static func render(_ msg: String) {
+        guard let window = UIApplication.shared.windows.first(where: { $0.isKeyWindow }) ?? UIApplication.shared.windows.first else { return }
+        window.viewWithTag(tag)?.removeFromSuperview()
+        let l = UILabel()
+        l.tag = tag
+        l.text = msg
+        l.font = .systemFont(ofSize: 12.5, weight: .regular)
+        l.textColor = .white
+        l.numberOfLines = 0
+        l.textAlignment = .center
+        l.backgroundColor = UIColor(hex: 0x1C1C1E, alpha: 0.92)
+        l.layer.cornerRadius = 10
+        l.layer.masksToBounds = true
+        let maxW = window.bounds.width * 0.8
+        let size = l.sizeThatFits(CGSize(width: maxW - 32, height: 200))
+        let w = min(maxW, size.width + 32)
+        let h = size.height + 18
+        l.frame = CGRect(x: (window.bounds.width - w) / 2, y: window.bounds.height - 120 - h, width: w, height: h)
+        l.alpha = 0
+        window.addSubview(l)
+        UIView.animate(withDuration: 0.2) { l.alpha = 1 }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+            UIView.animate(withDuration: 0.2, animations: { l.alpha = 0 }, completion: { _ in l.removeFromSuperview() })
+        }
+    }
+}
+
+extension Notification.Name {
+    static let libraryChanged = Notification.Name("mk.libraryChanged")   // downloads / favorites / recent / login
+    static let playerState = Notification.Name("mk.playerState")         // play/pause/track
+}

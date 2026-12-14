@@ -1,0 +1,631 @@
+import UIKit
+
+// MARK: - small custom views
+
+final class DotsView: UIView {
+    var page = 0 { didSet { setNeedsLayout() } }
+    private let d0 = UIView()
+    private let d1 = UIView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        for d in [d0, d1] {
+            d.backgroundColor = UIColor.white.withAlphaComponent(0.45)
+            d.layer.cornerRadius = 3
+            addSubview(d)
+        }
+        d0.backgroundColor = .white
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let h: CGFloat = 6
+        let y = (bounds.height - h) / 2
+        let w0: CGFloat = page == 0 ? 18 : 6
+        let w1: CGFloat = page == 1 ? 18 : 6
+        let total = w0 + 6 + w1
+        let x0 = (bounds.width - total) / 2
+        d0.frame = CGRect(x: x0, y: y, width: w0, height: h)
+        d1.frame = CGRect(x: x0 + w0 + 6, y: y, width: w1, height: h)
+        d0.backgroundColor = page == 0 ? .white : UIColor.white.withAlphaComponent(0.45)
+        d1.backgroundColor = page == 1 ? .white : UIColor.white.withAlphaComponent(0.45)
+    }
+}
+
+final class SeekControl: UIView {
+    var onSeek: ((Double) -> Void)?
+    private let track = UIView()
+    private let fill = UIView()
+    private var progress: Double = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        track.backgroundColor = UIColor.white.withAlphaComponent(0.25)
+        track.layer.cornerRadius = 2
+        track.isUserInteractionEnabled = false
+        addSubview(track)
+        fill.backgroundColor = .white
+        fill.layer.cornerRadius = 2
+        fill.isUserInteractionEnabled = false
+        addSubview(fill)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+        addGestureRecognizer(tap)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        track.frame = CGRect(x: 0, y: (bounds.height - 4) / 2, width: bounds.width, height: 4)
+        fill.frame = CGRect(x: 0, y: (bounds.height - 4) / 2, width: bounds.width * CGFloat(max(0, min(1, progress))), height: 4)
+    }
+
+    func setProgress(_ p: Double) {
+        progress = p
+        let w = bounds.width
+        let y = (bounds.height - 4) / 2
+        fill.frame = CGRect(x: 0, y: y, width: w * CGFloat(max(0, min(1, p))), height: 4)
+    }
+
+    @objc private func tapped(_ g: UITapGestureRecognizer) {
+        let x = g.location(in: self).x
+        let p = Double(max(0, min(bounds.width, x)) / max(bounds.width, 1))
+        onSeek?(p)
+    }
+}
+
+final class GradientView: UIView {
+    override class var layerClass: AnyClass { CAGradientLayer.self }
+    var gradient: CAGradientLayer { layer as! CAGradientLayer }
+}
+
+final class LyricLabel: TapLabel {
+    var insets = UIEdgeInsets(top: 7, left: 10, bottom: 7, right: 10)
+    override func drawText(in rect: CGRect) {
+        super.drawText(in: rect.inset(by: insets))
+    }
+    override var intrinsicContentSize: CGSize {
+        let s = super.intrinsicContentSize
+        return CGSize(width: s.width + insets.left + insets.right, height: s.height + insets.top + insets.bottom)
+    }
+}
+
+// MARK: - now playing
+
+final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate {
+    private let bgImageView = UIImageView()
+    private let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
+    private let shade = GradientView()
+    private let closeButton = UIButton(type: .custom)
+    private let pager = UIView()
+    private let coverPage = UIView()
+    private let coverWrap = UIView()
+    private let coverImage = UIImageView()
+    private let lyricPage = UIView()
+    private let lyricScroll = UIScrollView()
+    private let lyricStack = UIStackView()
+    private let dots = DotsView()
+    private let nameLabel = UILabel()
+    private let artistLabel = UILabel()
+    private let favButton = UIButton(type: .custom)
+    private let seek = SeekControl()
+    private let curLabel = UILabel()
+    private let allLabel = UILabel()
+    private let prevButton = UIButton(type: .custom)
+    private let playButton = UIButton(type: .custom)
+    private let nextButton = UIButton(type: .custom)
+
+    private var lyrics: [LyricLine] = []
+    private var lyricLabels: [LyricLabel] = []
+    private var lyricIndex = -1
+    private var shownSongKey = ""
+    private var page = 0
+    private var lyricBlankTap: UITapGestureRecognizer!
+    private var progressTimer: Timer?
+    private var lastSec = -1
+    private var lastDur = -1
+    private var lyricLoadToken = 0
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+    override var prefersStatusBarHidden: Bool { false }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = UIColor(hex: 0x15151A)
+        modalPresentationCapturesStatusBarAppearance = true
+
+        bgImageView.contentMode = .scaleAspectFill
+        bgImageView.clipsToBounds = true
+        view.addSubview(bgImageView)
+        blurView.isUserInteractionEnabled = false
+        view.addSubview(blurView)
+        shade.gradient.colors = [
+            UIColor(white: 0, alpha: 0.30).cgColor,
+            UIColor(white: 0, alpha: 0.40).cgColor,
+            UIColor(white: 0, alpha: 0.70).cgColor,
+        ]
+        shade.gradient.locations = [0, 0.4, 1]
+        shade.isUserInteractionEnabled = false
+        view.addSubview(shade)
+
+        closeButton.backgroundColor = UIColor.white.withAlphaComponent(0.2)
+        closeButton.layer.cornerRadius = 20
+        closeButton.tintColor = .white
+        closeButton.setImage(symbolImage("chevron.down", pointSize: 17, weight: .semibold), for: .normal)
+        closeButton.addAction(UIAction { [weak self] _ in self?.close() }, for: .touchUpInside)
+        view.addSubview(closeButton)
+
+        pager.clipsToBounds = false
+        view.addSubview(pager)
+
+        coverPage.clipsToBounds = false
+        pager.addSubview(coverPage)
+        coverWrap.layer.shadowColor = UIColor.black.cgColor
+        coverWrap.layer.shadowOpacity = 0.35
+        coverWrap.layer.shadowRadius = 22
+        coverWrap.layer.shadowOffset = CGSize(width: 0, height: 18)
+        coverPage.addSubview(coverWrap)
+        coverImage.contentMode = .scaleAspectFill
+        coverImage.clipsToBounds = true
+        coverImage.backgroundColor = UIColor(hex: 0x242430)
+        coverWrap.addSubview(coverImage)
+        let coverTap = UITapGestureRecognizer(target: self, action: #selector(coverTapped))
+        coverPage.addGestureRecognizer(coverTap)
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(coverPanned(_:)))
+        coverPage.addGestureRecognizer(pan)
+
+        lyricPage.isHidden = true
+        lyricPage.clipsToBounds = true
+        pager.addSubview(lyricPage)
+        lyricScroll.showsVerticalScrollIndicator = false
+        lyricScroll.alwaysBounceVertical = true
+        lyricPage.addSubview(lyricScroll)
+        lyricStack.axis = .vertical
+        lyricStack.spacing = 0
+        lyricStack.alignment = .fill
+        lyricScroll.addSubview(lyricStack)
+        lyricStack.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            lyricStack.topAnchor.constraint(equalTo: lyricScroll.contentLayoutGuide.topAnchor),
+            lyricStack.bottomAnchor.constraint(equalTo: lyricScroll.contentLayoutGuide.bottomAnchor),
+            lyricStack.centerXAnchor.constraint(equalTo: lyricScroll.frameLayoutGuide.centerXAnchor),
+            lyricStack.widthAnchor.constraint(equalTo: lyricScroll.frameLayoutGuide.widthAnchor, constant: -20),
+        ])
+        lyricBlankTap = UITapGestureRecognizer(target: self, action: #selector(lyricBlankTapped))
+        lyricBlankTap.delegate = self
+        lyricScroll.addGestureRecognizer(lyricBlankTap)
+
+        let swipeL = UISwipeGestureRecognizer(target: self, action: #selector(swipedLeft))
+        swipeL.direction = .left
+        view.addGestureRecognizer(swipeL)
+        let swipeR = UISwipeGestureRecognizer(target: self, action: #selector(swipedRight))
+        swipeR.direction = .right
+        view.addGestureRecognizer(swipeR)
+
+        view.addSubview(dots)
+
+        nameLabel.font = .systemFont(ofSize: 22, weight: .bold)
+        nameLabel.textColor = .white
+        nameLabel.lineBreakMode = .byTruncatingTail
+        view.addSubview(nameLabel)
+
+        artistLabel.font = .systemFont(ofSize: 16)
+        artistLabel.textColor = .lyricIdle
+        artistLabel.lineBreakMode = .byTruncatingTail
+        view.addSubview(artistLabel)
+
+        favButton.titleLabel?.font = .systemFont(ofSize: 30)
+        favButton.addAction(UIAction { [weak self] _ in self?.toggleFav() }, for: .touchUpInside)
+        view.addSubview(favButton)
+
+        seek.onSeek = { [weak self] ratio in
+            let d = Player.shared.duration
+            if d > 0 { Player.shared.seek(to: d * ratio) }
+            self?.lastSec = -1
+        }
+        view.addSubview(seek)
+
+        for l in [curLabel, allLabel] {
+            l.font = .systemFont(ofSize: 12)
+            l.textColor = .lyricIdle
+            l.text = "0:00"
+            view.addSubview(l)
+        }
+        curLabel.textAlignment = .left
+        allLabel.textAlignment = .right
+
+        prevButton.tintColor = .white
+        prevButton.setImage(symbolImage("backward.end.fill", pointSize: 30, weight: .bold), for: .normal)
+        prevButton.addAction(UIAction { [weak self] _ in Player.shared.prev(); self?.refreshFromPlayer() }, for: .touchUpInside)
+        view.addSubview(prevButton)
+
+        playButton.backgroundColor = .white
+        playButton.tintColor = .ink
+        playButton.layer.cornerRadius = 36
+        playButton.setImage(symbolImage("play.fill", pointSize: 26, weight: .bold), for: .normal)
+        playButton.addAction(UIAction { [weak self] _ in
+            Player.shared.toggle()
+            self?.refreshFromPlayer()
+        }, for: .touchUpInside)
+        view.addSubview(playButton)
+
+        nextButton.tintColor = .white
+        nextButton.setImage(symbolImage("forward.end.fill", pointSize: 30, weight: .bold), for: .normal)
+        nextButton.addAction(UIAction { [weak self] _ in Player.shared.next(auto: false); self?.refreshFromPlayer() }, for: .touchUpInside)
+        view.addSubview(nextButton)
+
+        NotificationCenter.default.addObserver(self, selector: #selector(playerChanged), name: .playerState, object: nil)
+        refreshFromPlayer()
+    }
+
+    deinit {
+        progressTimer?.invalidate()
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        startTimer()
+        refreshFromPlayer()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        progressTimer?.invalidate()
+        progressTimer = nil
+    }
+
+    // MARK: layout
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = view.bounds.width
+        let h = view.bounds.height
+        let safe = view.safeAreaInsets
+        bgImageView.frame = view.bounds
+        blurView.frame = view.bounds
+        shade.frame = view.bounds
+
+        if w > h {
+            // landscape: cover / lyric on the left, info + transport on the right
+            let padX = max(24, safe.left + 16)
+            let padTop = max(16, safe.top + 4)
+            let padBottom = max(14, safe.bottom + 6)
+            let gap = min(48, max(20, w * 0.04))
+            let col1W = max(120, (w - padX * 2 - gap) * 0.54)
+            let col1X = padX
+            let col2X = col1X + col1W + gap
+            let col2W = max(120, w - padX - col2X)
+
+            closeButton.frame = CGRect(x: col1X, y: padTop, width: 38, height: 38)
+            closeButton.layer.cornerRadius = 19
+
+            let dotsH: CGFloat = 14
+            let dotsY = h - padBottom - dotsH
+            dots.frame = CGRect(x: col1X, y: dotsY, width: col1W, height: dotsH)
+            let pagerY = padTop + 30
+            let pagerH = max(120, dotsY - 8 - pagerY)
+            pager.frame = CGRect(x: col1X, y: pagerY, width: col1W, height: pagerH)
+            coverPage.frame = pager.bounds
+            lyricPage.frame = pager.bounds
+            lyricScroll.frame = lyricPage.bounds
+            layoutCover(side: min(col1W, pagerH - 6))
+            lyricScroll.contentInset = UIEdgeInsets(top: pagerH * 0.18, left: 0, bottom: pagerH * 0.30, right: 0)
+
+            let groupH: CGFloat = 56 + 10 + 14 + 4 + 16 + 10 + 72
+            let groupTop = min(h - padBottom - groupH - 6, max(padTop, h * 0.50))
+            nameLabel.frame = CGRect(x: col2X, y: groupTop, width: max(40, col2W - 46), height: 28)
+            artistLabel.frame = CGRect(x: col2X, y: groupTop + 29, width: max(40, col2W - 46), height: 21)
+            favButton.frame = CGRect(x: col2X + col2W - 42, y: groupTop - 4, width: 42, height: 44)
+            let seekY = groupTop + 56 + 10
+            seek.frame = CGRect(x: col2X, y: seekY - 5, width: col2W, height: 14)
+            let timesY = seekY + 10
+            curLabel.frame = CGRect(x: col2X, y: timesY, width: col2W / 2, height: 16)
+            allLabel.frame = CGRect(x: col2X + col2W / 2, y: timesY, width: col2W / 2, height: 16)
+            let ctrlY = timesY + 16 + 10
+            let ctrlH: CGFloat = 72
+            let slots: [(UIButton, CGFloat, CGFloat)] = [(prevButton, 56, 0.18), (playButton, 72, 0.5), (nextButton, 56, 0.82)]
+            for (btn, size, frac) in slots {
+                let cx = col2X + col2W * frac
+                btn.frame = CGRect(x: cx - size / 2, y: ctrlY + (ctrlH - size) / 2, width: size, height: size)
+            }
+            playButton.layer.cornerRadius = 36
+        } else {
+            // portrait: phone layout
+            let padX: CGFloat = 24
+            let topPad = max(34, safe.top + 8)
+            let bottomPad = max(20, safe.bottom + 8)
+            closeButton.frame = CGRect(x: padX, y: topPad, width: 40, height: 40)
+            closeButton.layer.cornerRadius = 20
+
+            let ctrlH: CGFloat = 72
+            let ctrlY = h - bottomPad - ctrlH
+            let timesY = ctrlY - 10 - 16
+            let seekY = timesY - 8 - 4
+            let nameY = seekY - 8 - 56
+            let dotsH: CGFloat = 14
+            let dotsY = nameY - 6 - dotsH
+            let pagerY = topPad + 44
+            let pagerH = max(140, dotsY - 2 - pagerY)
+            pager.frame = CGRect(x: 0, y: pagerY, width: w, height: pagerH)
+            coverPage.frame = pager.bounds
+            lyricPage.frame = pager.bounds
+            lyricScroll.frame = lyricPage.bounds
+            layoutCover(side: min(w - 48, pagerH - 4))
+            lyricScroll.contentInset = UIEdgeInsets(top: pagerH * 0.22, left: 0, bottom: pagerH * 0.36, right: 0)
+
+            dots.frame = CGRect(x: 0, y: dotsY, width: w, height: dotsH)
+            nameLabel.frame = CGRect(x: padX, y: nameY, width: max(40, w - padX * 2 - 46), height: 28)
+            artistLabel.frame = CGRect(x: padX, y: nameY + 29, width: max(40, w - padX * 2 - 46), height: 21)
+            favButton.frame = CGRect(x: w - padX - 42, y: nameY - 4, width: 42, height: 44)
+
+            seek.frame = CGRect(x: padX - 5, y: seekY - 5, width: w - padX * 2 + 10, height: 14)
+            curLabel.frame = CGRect(x: padX, y: timesY, width: 120, height: 16)
+            allLabel.frame = CGRect(x: w - padX - 120, y: timesY, width: 120, height: 16)
+
+            let areaX = padX
+            let areaW = w - padX * 2
+            let prevSize: CGFloat = 56
+            let playSize: CGFloat = 72
+            let nextSize: CGFloat = 56
+            let cy = ctrlY + ctrlH / 2
+            prevButton.frame = CGRect(x: areaX + areaW * 0.165 - prevSize / 2, y: cy - prevSize / 2, width: prevSize, height: prevSize)
+            playButton.frame = CGRect(x: w / 2 - playSize / 2, y: cy - playSize / 2, width: playSize, height: playSize)
+            nextButton.frame = CGRect(x: areaX + areaW * 0.835 - nextSize / 2, y: cy - nextSize / 2, width: nextSize, height: nextSize)
+            playButton.layer.cornerRadius = 36
+        }
+        dots.page = page
+        if let target = lyricLabels[safeIndex: lyricIndex] {
+            DispatchQueue.main.async { self.scrollToLyric(target, animated: false) }
+        }
+    }
+
+    private func layoutCover(side: CGFloat) {
+        let s = max(60, side)
+        let x = (coverPage.bounds.width - s) / 2
+        let y = (coverPage.bounds.height - s) / 2
+        coverWrap.frame = CGRect(x: x, y: y, width: s, height: s)
+        coverImage.frame = coverWrap.bounds
+        coverImage.layer.cornerRadius = s * 0.08
+    }
+
+    // MARK: player sync
+
+    @objc private func playerChanged() {
+        refreshFromPlayer()
+    }
+
+    func refreshFromPlayer() {
+        let song = Player.shared.currentSong
+        let key = song?.key ?? ""
+        if key != shownSongKey {
+            shownSongKey = key
+            updateSong(song)
+        }
+        let playing = Player.shared.playing
+        let img = playing ? symbolImage("pause.fill", pointSize: 26, weight: .bold) : symbolImage("play.fill", pointSize: 26, weight: .bold)
+        playButton.setImage(img, for: .normal)
+        UIView.animate(withDuration: 0.32) {
+            self.coverImage.transform = playing ? .identity : CGAffineTransform(scaleX: 0.86, y: 0.86)
+        }
+        if let song = song { refreshFav(song) }
+    }
+
+    private func updateSong(_ song: Song?) {
+        guard let song = song else { return }
+        nameLabel.text = song.name
+        artistLabel.text = song.artist.isEmpty ? "未知歌手" : song.artist
+        Services.loadCover(for: song, into: coverImage, size: 800)
+        Services.loadCover(for: song, into: bgImageView, size: 300)
+        refreshFav(song)
+        loadLyrics(for: song)
+        lastSec = -1
+        lastDur = -1
+    }
+
+    private func refreshFav(_ song: Song) {
+        let on = Store.shared.isFav(song)
+        favButton.setTitle(on ? "♥" : "♡", for: .normal)
+        favButton.setTitleColor(on ? .accent : .white, for: .normal)
+    }
+
+    private func toggleFav() {
+        guard let song = Player.shared.currentSong else { return }
+        let on = !Store.shared.isFav(song)
+        Store.shared.setFavorite(song, on: on)
+        refreshFav(song)
+        Toast.show(on ? "已收藏" : "已取消收藏")
+        if song.source == 0, Store.shared.neteaseLoggedIn {
+            let cookie = Store.shared.state.cookie
+            Task.detached {
+                _ = try? await NeteaseAPI.likeSong(id: song.id, like: on, cookie: cookie)
+            }
+        }
+    }
+
+    // MARK: lyrics
+
+    private func loadLyrics(for song: Song) {
+        lyricLoadToken += 1
+        let token = lyricLoadToken
+        rebuildLyrics([])
+        Task.detached { [weak self] in
+            let text = await Services.lyricForPlayback(song)
+            let lines = parseLrc(text)
+            await MainActor.run {
+                guard let self = self, self.lyricLoadToken == token else { return }
+                if Player.shared.currentSong?.key != song.key { return }
+                self.rebuildLyrics(lines)
+                self.lyricIndex = -1
+                self.syncLyric(Player.shared.currentTime)
+            }
+        }
+    }
+
+    private func rebuildLyrics(_ lines: [LyricLine]) {
+        lyrics = lines
+        lyricIndex = -1
+        for v in lyricStack.arrangedSubviews {
+            lyricStack.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+        lyricLabels = []
+        if lines.isEmpty {
+            let empty = UILabel()
+            empty.text = "暂无歌词"
+            empty.font = .systemFont(ofSize: 17)
+            empty.textColor = .lyricIdle
+            empty.textAlignment = .center
+            empty.heightAnchor.constraint(equalToConstant: 120).isActive = true
+            lyricStack.addArrangedSubview(empty)
+            return
+        }
+        for (i, line) in lines.enumerated() {
+            let l = LyricLabel()
+            l.text = line.text
+            l.font = .systemFont(ofSize: 21, weight: .bold)
+            l.textColor = .white
+            l.textAlignment = .center
+            l.numberOfLines = 0
+            l.lineBreakMode = .byWordWrapping
+            l.alpha = 0.42
+            l.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
+            l.onTap = { [weak self] in
+                Player.shared.seek(to: Double(line.ms) / 1000.0)
+                Toast.show("已跳到 " + fmtTime(Double(line.ms) / 1000.0))
+                self?.lastSec = -1
+            }
+            lyricLabels.append(l)
+            lyricStack.addArrangedSubview(l)
+            _ = i
+        }
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+    }
+
+    private func syncLyric(_ time: Double) {
+        if lyricLabels.isEmpty { return }
+        let ms = time * 1000
+        var idx = -1
+        for (i, line) in lyrics.enumerated() {
+            if Double(line.ms) <= ms + 60 { idx = i } else { break }
+        }
+        if idx == lyricIndex { return }
+        lyricIndex = idx
+        let stamp = (idx >= 0 && idx < lyrics.count) ? lyrics[idx].ms : -1
+        for (i, l) in lyricLabels.enumerated() {
+            let same = stamp >= 0 && i < lyrics.count && lyrics[i].ms == stamp
+            let on = i == idx || same
+            l.alpha = on ? 1 : CGFloat(max(0.32, 0.6 - 0.08 * Double(abs(i - idx))))
+            l.transform = on ? .identity : CGAffineTransform(scaleX: 0.9, y: 0.9)
+        }
+        if idx >= 0 && idx < lyricLabels.count {
+            scrollToLyric(lyricLabels[idx], animated: true)
+        }
+    }
+
+    private func scrollToLyric(_ target: LyricLabel, animated: Bool) {
+        view.layoutIfNeeded()
+        let y = target.frame.midY - lyricScroll.bounds.height * 0.36
+        let maxY = max(-lyricScroll.contentInset.top, lyricScroll.contentSize.height - lyricScroll.bounds.height + lyricScroll.contentInset.bottom)
+        let minY = -lyricScroll.contentInset.top
+        let clamped = min(max(minY, y), max(minY, maxY))
+        lyricScroll.setContentOffset(CGPoint(x: 0, y: clamped), animated: animated)
+    }
+
+    private func startTimer() {
+        progressTimer?.invalidate()
+        lastSec = -1
+        lastDur = -1
+        let t = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            self?.tick()
+        }
+        RunLoop.main.add(t, forMode: .common)
+        progressTimer = t
+        tick()
+    }
+
+    private func tick() {
+        let p = Player.shared
+        let t = p.currentTime
+        let d = p.duration
+        seek.setProgress(d > 0 ? min(1, t / d) : 0)
+        let sec = Int(t)
+        if sec != lastSec {
+            lastSec = sec
+            curLabel.text = fmtTime(t)
+            syncLyric(t)
+        }
+        if d != lastDur {
+            lastDur = d
+            allLabel.text = fmtTime(d)
+        }
+    }
+
+    // MARK: paging & gestures
+
+    private func showPage(_ n: Int, animated: Bool = true) {
+        guard n != page else { return }
+        page = n
+        let showCover = n == 0
+        if animated {
+            UIView.transition(with: pager, duration: 0.25, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                self.coverPage.isHidden = !showCover
+                self.lyricPage.isHidden = showCover
+            }
+        } else {
+            coverPage.isHidden = !showCover
+            lyricPage.isHidden = showCover
+        }
+        UIView.animate(withDuration: 0.28) { self.dots.page = n }
+    }
+
+    @objc private func coverTapped() { showPage(1) }
+    @objc private func lyricBlankTapped() { showPage(0) }
+    @objc private func swipedLeft() { if page == 0 { showPage(1) } }
+    @objc private func swipedRight() { if page == 1 { showPage(0) } }
+
+    @objc private func coverPanned(_ g: UIPanGestureRecognizer) {
+        let translation = g.translation(in: view)
+        switch g.state {
+        case .changed:
+            if translation.y > 0 {
+                view.transform = CGAffineTransform(translationX: 0, y: translation.y)
+                view.alpha = 1 - min(0.45, translation.y / (view.bounds.height * 1.2))
+            }
+        case .ended, .cancelled:
+            let dy = translation.y
+            if dy > 120 && g.state == .ended {
+                view.transform = .identity
+                view.alpha = 1
+                close()
+            } else {
+                UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut]) {
+                    self.view.transform = .identity
+                    self.view.alpha = 1
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === lyricBlankTap {
+            return !(touch.view is UILabel)
+        }
+        return true
+    }
+
+    private func close() {
+        dismiss(animated: true)
+    }
+}
+
+private extension Array {
+    subscript(safeIndex index: Int) -> Element? {
+        if index >= 0 && index < count { return self[index] }
+        return nil
+    }
+}

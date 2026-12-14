@@ -1,0 +1,224 @@
+import Foundation
+
+struct PlaylistInfo {
+    var id: String
+    var name: String
+    var cover: String
+    var count: Int
+    var songs: [Song] = []
+}
+
+/// NetEase Cloud Music endpoints (public API first, weapi as the fallback), ported from netease.js.
+enum NeteaseAPI {
+    static let BASE = "https://music.163.com"
+
+    static func search(_ keyword: String, limit: Int = 30) async throws -> [Song] {
+        let url = BASE + "/api/cloudsearch/pc?s=" + urlEnc(keyword) + "&type=1&offset=0&limit=\(limit)"
+        do {
+            let j = try await HTTP.json(url: url)
+            let songs = j.dict("result").arr("songs")
+            return normList(songs)
+        } catch {
+            // fall back to the web endpoint through weapi
+            if let res = try? await Weapi.post("/weapi/cloudsearch/get/web",
+                                                ["s": keyword, "type": 1, "limit": limit, "offset": 0, "total": true],
+                                                cookie: nil) {
+                let songs = res.json.dict("result").arr("songs")
+                return normList(songs)
+            }
+            throw error
+        }
+    }
+
+    private static func normList(_ items: [[String: Any]]) -> [Song] {
+        var out: [Song] = []
+        var seen = Set<String>()
+        for it in items {
+            let s = Song.netease(it)
+            if s.id.isEmpty || s.id == "0" || seen.contains(s.id) { continue }
+            seen.insert(s.id)
+            out.append(s)
+        }
+        return out
+    }
+
+    static func hotSearch() async -> [String] {
+        if let j = try? await HTTP.json(url: BASE + "/api/search/hot?type=1111") {
+            let data = j.dict("data").isEmpty ? j.dict("result") : j.dict("data")
+            var list = data.arr("hotSearchList")
+            if list.isEmpty { list = data.arr("hots") }
+            var words: [String] = []
+            for x in list {
+                var w = x.str("searchWord")
+                if w.isEmpty { w = x.str("first") }
+                if !w.isEmpty && !words.contains(w) { words.append(w) }
+            }
+            if !words.isEmpty { return Array(words.prefix(15)) }
+        }
+        if let res = try? await Weapi.post("/weapi/search/hot", ["type": 1111], cookie: nil) {
+            let data = res.json.dict("data")
+            let list = data.arr("hotSearchList").isEmpty ? res.json.arr("hots") : data.arr("hotSearchList")
+            var words: [String] = []
+            for x in list {
+                let w = x.str("searchWord").isEmpty ? x.str("first") : x.str("searchWord")
+                if !w.isEmpty && !words.contains(w) { words.append(w) }
+            }
+            return Array(words.prefix(15))
+        }
+        return []
+    }
+
+    static func playlist(id: String) async throws -> PlaylistInfo {
+        let j = try await HTTP.json(url: BASE + "/api/playlist/detail?id=" + urlEnc(id))
+        var p = j.dict("playlist")
+        if p.isEmpty { p = j.dict("result") }
+        let name = p.str("name").isEmpty ? "歌单" : p.str("name")
+        var cover = p.str("coverImgUrl")
+        if cover.isEmpty { cover = p.str("picUrl") }
+        if cover.hasPrefix("http://") { cover = "https://" + cover.dropFirst(7) }
+        let songs = normList(p.arr("tracks"))
+        return PlaylistInfo(id: p.str("id").isEmpty ? id : p.str("id"), name: name, cover: cover, count: songs.count, songs: songs)
+    }
+
+    // helper returning songs together with the playlist info
+    static func playlistSongs(id: String) async throws -> (info: PlaylistInfo, songs: [Song]) {
+        let j = try await HTTP.json(url: BASE + "/api/playlist/detail?id=" + urlEnc(id))
+        var p = j.dict("playlist")
+        if p.isEmpty { p = j.dict("result") }
+        let name = p.str("name").isEmpty ? "歌单" : p.str("name")
+        var cover = p.str("coverImgUrl")
+        if cover.isEmpty { cover = p.str("picUrl") }
+        if cover.hasPrefix("http://") { cover = "https://" + cover.dropFirst(7) }
+        let songs = normList(p.arr("tracks"))
+        return (PlaylistInfo(id: id, name: name, cover: cover, count: songs.count, songs: songs), songs)
+    }
+
+    static func hotChart(limit: Int = 100) async throws -> [Song] {
+        let r = try await playlistSongs(id: "3778678")
+        return Array(r.songs.prefix(limit))
+    }
+
+    static func dailySongs(cookie: String) async throws -> [Song] {
+        let res = try await Weapi.post("/weapi/v1/discovery/recommend/songs", [:], cookie: cookie)
+        let data = res.json.dict("data")
+        var list = data.arr("dailySongs")
+        if list.isEmpty { list = res.json.arr("recommend") }
+        return normList(list)
+    }
+
+    static func songDetail(ids: [String]) async throws -> [Song] {
+        if ids.isEmpty { return [] }
+        let jsonIds = "[" + ids.map { "\"\($0)\"" }.joined(separator: ",") + "]"
+        let j = try await HTTP.json(url: BASE + "/api/song/detail?ids=" + urlEnc(jsonIds))
+        return normList(j.arr("songs"))
+    }
+
+    static func songUrl(id: String, cookie: String, level: String) async -> String {
+        let payload: [String: Any] = ["ids": "[\(id)]", "level": level, "encodeType": "mp3"]
+        if let res = try? await Weapi.post("/weapi/song/enhance/player/url/v1", payload,
+                                            cookie: cookie.isEmpty ? nil : cookie) {
+            let data = res.json.arr("data")
+            if let first = data.first {
+                let u = first.str("url")
+                if !u.isEmpty { return u.replacingOccurrences(of: "http://", with: "https://") }
+            }
+        }
+        return "https://music.163.com/song/media/outer/url?id=\(id).mp3"
+    }
+
+    static func lyric(id: String, cookie: String) async -> String {
+        if let j = try? await HTTP.json(url: BASE + "/api/song/lyric?id=\(id)&lv=1&kv=1&tv=-1") {
+            let text = j.dict("lrc").str("lyric")
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
+        }
+        if let res = try? await Weapi.post("/weapi/song/lyric", ["id": id, "lv": 1, "kv": 1, "tv": -1],
+                                           cookie: cookie.isEmpty ? nil : cookie) {
+            return res.json.dict("lrc").str("lyric")
+        }
+        return ""
+    }
+
+    static func account(cookie: String) async -> NeteaseProfile? {
+        guard let res = try? await Weapi.post("/weapi/nuser/account/get", [:], cookie: cookie) else { return nil }
+        let p = res.json.dict("profile").isEmpty ? res.json.dict("account") : res.json.dict("profile")
+        if p.isEmpty { return nil }
+        var prof = NeteaseProfile()
+        prof.nickname = p.str("nickname")
+        prof.avatarUrl = p.str("avatarUrl")
+        let uid = p.int64("userId") > 0 ? p.int64("userId") : p.int64("id")
+        prof.userId = uid > 0 ? String(uid) : ""
+        return prof
+    }
+
+    static func likeSong(id: String, like: Bool, cookie: String) async throws -> Bool {
+        guard !cookie.isEmpty else { throw HTTPError("需要登录") }
+        let res = try await Weapi.post("/weapi/song/like", ["trackId": id, "like": like ? "true" : "false"], cookie: cookie)
+        return res.json.int("code") == 200
+    }
+
+    static func userPlaylists(uid: String, cookie: String) async throws -> [PlaylistInfo] {
+        let res = try await Weapi.post("/weapi/user/playlist",
+                                       ["uid": uid, "limit": 100, "offset": 0, "includeVideo": true], cookie: cookie)
+        var out: [PlaylistInfo] = []
+        for p in res.json.arr("playlist") {
+            var cover = p.str("coverImgUrl")
+            if cover.hasPrefix("http://") { cover = "https://" + cover.dropFirst(7) }
+            out.append(PlaylistInfo(id: p.str("id"), name: p.str("name"),
+                                    cover: cover, count: p.int("trackCount")))
+        }
+        return out
+    }
+
+    static func qrKey() async throws -> String {
+        let res = try await Weapi.post("/weapi/login/qrcode/unikey", ["type": 1], cookie: nil)
+        let key = res.json.str("unikey")
+        if key.isEmpty { throw HTTPError("二维码获取失败") }
+        return key
+    }
+
+    static func qrCheck(_ key: String) async -> (code: Int, cookie: String, message: String) {
+        guard let res = try? await Weapi.post("/weapi/login/qrcode/client/login", ["key": key, "type": 1], cookie: nil) else {
+            return (0, "", "")
+        }
+        var ck = res.setCookie
+        if !ck.contains("MUSIC_U") { ck = Weapi.cookiesForMusic() }
+        return (res.json.int("code"), ck, res.json.str("message"))
+    }
+
+    /// SMS captcha; returns true when the server accepted it.
+    static func sendCaptcha(phone: String) async throws -> Bool {
+        let res = try await Weapi.post("/weapi/sms/captcha/sent", ["cellphone": phone, "ctcode": "86"], cookie: nil)
+        if res.json["data"] is Bool, (res.json["data"] as? Bool) == true { return true }
+        if let n = res.json["data"] as? NSNumber, n.boolValue { return true }
+        return res.json.int("code") == 200
+    }
+
+    /// Login with sms code or password. Stores the cookie jar and returns the profile on success.
+    static func cellphoneLogin(phone: String, captcha: String?, password: String?) async throws -> (cookie: String, profile: NeteaseProfile?) {
+        var payload: [String: Any] = ["phone": phone, "countrycode": "86", "rememberLogin": "true"]
+        if let c = captcha { payload["captcha"] = c; payload["ctcode"] = "86" }
+        if let p = password { payload["password"] = md5Hex(p) }
+        let res = try await Weapi.post("/weapi/login/cellphone", payload, cookie: nil)
+        let code = res.json.int("code")
+        var cookie = res.setCookie
+        if !cookie.contains("MUSIC_U") { cookie = Weapi.cookiesForMusic() }
+        if code == 200 && cookie.contains("MUSIC_U") {
+            var prof: NeteaseProfile?
+            let pj = res.json.dict("profile")
+            if !pj.isEmpty {
+                var p = NeteaseProfile()
+                p.nickname = pj.str("nickname")
+                p.avatarUrl = pj.str("avatarUrl")
+                let uid = pj.int64("userId")
+                p.userId = uid > 0 ? String(uid) : ""
+                prof = p
+            }
+            let message = res.json.str("message").isEmpty ? res.json.str("msg") : res.json.str("message")
+            if prof == nil { prof = await account(cookie: cookie) }
+            _ = message
+            return (cookie, prof)
+        }
+        let msg = res.json.str("message").isEmpty ? res.json.str("msg") : res.json.str("message")
+        throw HTTPError(msg.isEmpty ? "登录失败" : msg)
+    }
+}

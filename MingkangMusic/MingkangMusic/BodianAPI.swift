@@ -1,0 +1,230 @@
+import Foundation
+
+/// Bodian (Kuwo protocol) endpoints, ported from Bodian.java / bodian.js.
+enum BodianAPI {
+    static let API_HOST = "bd-api.kuwo.cn"
+    static let LYRIC_HOST = "mlyric.kuwo.cn"
+
+    struct AuthState {
+        var deviceId: String
+        var uid: String
+        var token: String
+    }
+
+    static func currentState() -> AuthState {
+        let s = Store.shared.state
+        return AuthState(deviceId: s.deviceId, uid: s.bodian.uid, token: s.bodian.token)
+    }
+
+    // MARK: encoding / signing
+
+    private static func enc(_ s: String) -> String {
+        urlEnc(s).replacingOccurrences(of: "%7E", with: "~").replacingOccurrences(of: "*", with: "%2A")
+    }
+
+    private static func queryString(_ pairs: [(String, String)]) -> String {
+        pairs.map { enc($0.0) + "=" + enc($0.1) }.joined(separator: "&")
+    }
+
+    private static func sign(_ path: String, _ pairs: [(String, String)], _ body: String) -> String {
+        let query = queryString(pairs)
+        let chars = query.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.sorted()
+        var seed = "kuwotest" + String(chars)
+        if !body.isEmpty { seed += md5Hex(body + "kuwotest") }
+        return md5Hex(seed + path)
+    }
+
+    // MARK: core request
+
+    static func call(_ host: String, _ path: String, params: [(String, String)] = [],
+                     body: [String: Any]? = nil, method: String = "GET", signed: Bool,
+                     anonymous: Bool = false, state: AuthState? = nil) async throws -> [String: Any] {
+        let st = state ?? currentState()
+        var q = params
+        q.append(("uid", anonymous ? "-1" : (st.uid.isEmpty ? "-1" : st.uid)))
+        q.append(("token", anonymous ? "" : st.token))
+        var bodyText = ""
+        if let b = body, let d = try? JSONSerialization.data(withJSONObject: b, options: []),
+           let t = String(data: d, encoding: .utf8) {
+            bodyText = t
+        }
+        if signed {
+            let ts = String(Int64(Date().timeIntervalSince1970 * 1000))
+            q.append(("timestamp", ts))
+            let sg = sign(path, q, bodyText)
+            q.append(("sign", sg))
+        }
+        let url = "https://" + host + path + "?" + queryString(q)
+        var headers: [String: String] = [
+            "User-Agent": "Dart/3.3 (dart:io)",
+            "plat": "win",
+            "channel": "W1",
+            "ver": "1.1.7",
+            "svrver": "13",
+            "api-ver": "application/json",
+            "brand": "Windows",
+            "net": "wifi",
+            "devid": st.deviceId,
+            "qimei36": st.deviceId,
+            "Content-Type": "application/json",
+        ]
+        if !anonymous && !st.uid.isEmpty && !st.token.isEmpty {
+            headers["uid"] = st.uid
+            headers["token"] = st.token
+        }
+        let (d, resp) = try await HTTP.data(url: url, method: method, headers: headers,
+                                            body: bodyText.isEmpty ? nil : bodyText.data(using: .utf8), timeout: 15)
+        if resp.statusCode >= 400 { throw HTTPError("HTTP \(resp.statusCode)") }
+        guard let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else {
+            throw HTTPError("Bodian 响应无法解析")
+        }
+        let code = j.int("code")
+        if code != 200 {
+            let msg = j.str("msg")
+            throw HTTPError("Bodian \(code) " + msg)
+        }
+        return j
+    }
+
+    private static func normList(_ items: [[String: Any]]) -> [Song] {
+        var out: [Song] = []
+        var seen = Set<String>()
+        for it in items {
+            let s = Song.bodian(it)
+            if s.id.isEmpty || s.id == "0" || seen.contains(s.id) { continue }
+            seen.insert(s.id)
+            out.append(s)
+        }
+        return out
+    }
+
+    // MARK: endpoints
+
+    static func search(_ keyword: String, limit: Int = 30) async throws -> [Song] {
+        let j = try await call(API_HOST, "/api/search/music/list",
+                               params: [("keyword", keyword), ("correct", "1"), ("pn", "0"), ("rn", String(limit))],
+                               method: "GET", signed: false)
+        let data = j.dict("data")
+        var list = data.arr("resultList")
+        if list.isEmpty { list = data.arr("list") }
+        return normList(list)
+    }
+
+    static func recommend() async throws -> [Song] {
+        let j = try await call(API_HOST, "/api/service/music/recommendList", method: "GET", signed: false)
+        if let arr = j["data"] as? [[String: Any]] { return normList(arr) }
+        let d = j.dict("data")
+        var list = d.arr("list")
+        if list.isEmpty { list = d.arr("resultList") }
+        if list.isEmpty { list = d.arr("musicList") }
+        return normList(list)
+    }
+
+    static func audioUrl(_ id: String) async throws -> String {
+        let right = try await call(API_HOST, "/api/play/music/v2/checkRight",
+                                   params: [("musicId", id), ("freeSign", "")],
+                                   body: ["musicId": id, "freeSign": ""], method: "GET", signed: true)
+        let r = right.dict("data")
+        let status = (r["status"] as? NSNumber)?.intValue ?? (r["status"] as? Int ?? -1)
+        if status == 3 {
+            let aud = r.dict("audition")
+            let u = aud.str("https").isEmpty ? aud.str("url") : aud.str("https")
+            if !u.isEmpty { return u }
+            throw HTTPError("波点：仅提供试听")
+        }
+        if status == 7 || status == -1 {
+            throw HTTPError("波点：这首歌需要登录或额外权限")
+        }
+        let st = currentState()
+        var lastErr: Error?
+        for (format, br) in [("mp3", "320kmp3"), ("mp3", "128kmp3")] {
+            do {
+                let body: [String: Any] = ["devId": st.deviceId, "musicId": id, "format": format, "br": br, "freeSign": ""]
+                let j = try await call(API_HOST, "/api/play/music/v2/audioUrl",
+                                       params: [("devId", st.deviceId), ("musicId", id), ("format", format),
+                                                ("br", br), ("freeSign", "")],
+                                       body: body, method: "GET", signed: true)
+                let a = j.dict("data")
+                let u = a.str("audioHttpsUrl").isEmpty ? a.str("audioUrl") : a.str("audioHttpsUrl")
+                if !u.isEmpty { return u }
+            } catch let e as HTTPError {
+                lastErr = e
+            }
+        }
+        throw lastErr ?? HTTPError("波点：没有可播放地址")
+    }
+
+    static func lyric(_ id: String) async throws -> String {
+        let query = "type=lyric&req=2&lrcx=1&rid=\(id)&songname=&artist=&corp=kuwo&fromchannel=bodian"
+        let q = Data(query.utf8).base64EncodedString()
+        let j = try await call(LYRIC_HOST, "/mobi.s", params: [("f", "bodian"), ("q", q)],
+                               method: "GET", signed: false)
+        let content = j.dict("data").str("content")
+        if content.isEmpty { return "" }
+        guard let data = Data(base64Encoded: content), let text = String(data: data, encoding: .utf8) else { return "" }
+        let stripped = text.replacingOccurrences(of: "<-?\\d+,-?\\d+>", with: "", options: .regularExpression)
+        return stripped.replacingOccurrences(of: "\\[kuwo:[^\\]]*\\]", with: "", options: .regularExpression)
+    }
+
+    static func qrKey() async throws -> String {
+        let j = try await call(API_HOST, "/api/ucenter/login/qrCode", method: "GET", signed: true, anonymous: true)
+        let key = j.dict("data").str("qrCode")
+        if key.isEmpty { throw HTTPError("波点二维码获取失败") }
+        return key
+    }
+
+    static func qrStatus(_ key: String) async throws -> Int {
+        let j = try await call(API_HOST, "/api/ucenter/login/qrCodeStatus", params: [("qrCode", key)],
+                               method: "GET", signed: true, anonymous: true)
+        let d = j.dict("data")
+        if let n = d["status"] as? NSNumber { return n.intValue }
+        if let n = d["status"] as? Int { return n }
+        return -1
+    }
+
+    static func loginWithQr(_ key: String) async throws -> BodianAccount {
+        let j = try await call(API_HOST, "/api/ucenter/users/login", body: ["authType": 10, "qrCode": key],
+                               method: "POST", signed: true, anonymous: true)
+        let data = j.dict("data")
+        let user = data.dict("userInfo").isEmpty ? data.dict("user") : data.dict("userInfo")
+        var uid = data.str("uid").isEmpty ? data.str("id") : data.str("uid")
+        if uid.isEmpty || uid == "0" {
+            uid = user.str("uid").isEmpty ? user.str("id") : user.str("uid")
+        }
+        let token = data.str("token")
+        if uid.isEmpty || uid == "0" || token.isEmpty { throw HTTPError("波点登录信息不完整") }
+        return BodianAccount(uid: uid, token: token, nick: user.str("nickname"), avatar: user.str("headImg"))
+    }
+
+    static func likedSongs() async throws -> [Song] {
+        let st = currentState()
+        if st.uid.isEmpty || st.token.isEmpty { return [] }
+        let fond = try await call(API_HOST, "/api/service/playlist/fond",
+                                  params: [("userId", st.uid), ("fromUid", st.uid)],
+                                  method: "GET", signed: false)
+        let pid = fond.dict("data").str("id")
+        if pid.isEmpty || pid == "0" { return [] }
+        var all: [[String: Any]] = []
+        for pn in 1...20 {
+            let j = try await call(API_HOST, "/api/service/playlist/\(pid)/musicList",
+                                   params: [("source", "5"), ("pn", String(pn)), ("rn", "100")],
+                                   method: "GET", signed: false)
+            let list = j.dict("data").arr("list")
+            if list.isEmpty { break }
+            all.append(contentsOf: list)
+            if list.count < 100 { break }
+        }
+        return normList(all)
+    }
+}
+
+// convenience initialiser for BodianAccount with memberwise arguments
+extension BodianAccount {
+    init(uid: String, token: String, nick: String, avatar: String) {
+        self.init()
+        self.uid = uid
+        self.token = token
+        self.nick = nick
+        self.avatar = avatar
+    }
+}

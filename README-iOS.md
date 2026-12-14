@@ -1,0 +1,119 @@
+# 明康音乐 iOS 版（Xcode 工程源码）
+
+照着安卓版 v1.0.6 的 UI 与操作逻辑写的原生 iOS 工程：Swift + UIKit，纯代码布局（没有 Storyboard/SwiftUI），支持 iPhone 与 iPad、竖屏与横屏。
+
+- 应用名：明康音乐
+- Bundle ID：`com.mingkang.music`
+- 版本：1.0.6 (106)
+- 最低系统：iOS 14.0
+- 工程文件：`MingkangMusic.xcodeproj`（用 Xcode 打开，已带共享 Scheme `MingkangMusic`）
+
+> 说明：本工程是在 Linux 环境里手写的，无法在当前环境调用 Xcode 编译/签名，所以交付的是**可直接在 Mac 上打开构建的完整 Xcode 工程源码**，不是已签名的 `.ipa`。下面第 2、3 步在 Mac 上几步即可得到 IPA。
+
+## 1. 功能对照（与安卓版一致的部分）
+
+| 模块 | 说明 |
+| --- | --- |
+| 主界面 | 首页 / 搜索 / 我的 三标签，顶部 36pt 大标题 + 右上角「登录」胶囊（登录后变头像，点头像弹出 账号 / 设置），搜索框 + 红色「搜索」 |
+| 首页 | 每日推荐（登录网易云时取猜你喜欢 + 波点推荐合并，未登录时只有波点推荐；失败时推荐本地歌曲）、顶部深色「热歌榜」卡片，热歌榜先显示缓存再后台刷新（网易云热歌榜 + 波点推荐），带返回 |
+| 搜索 | 最近搜索（最多 3 条，可清空）、热搜榜（前 3 名红色序号）、网易云 + 波点同时搜索后「原唱优先、两源交替」合并 |
+| 我的 | 我的收藏（网易云 + 波点合并去重）、最近播放、本地歌曲、设置；「网易云我的歌单」同步（排除「喜欢的音乐」）并可进入歌单详情；登录波点后自动同步波点收藏 |
+| 歌曲行 | 封面 56、歌名 16 粗体、VIP 徽标、副标题「波点 · 歌手 · 专辑」、下载按钮（已下载变绿色 ✓）、♡ 收藏、右滑快速下载、收藏页可点 ••• 删除本地下载 / 收藏 |
+| 收藏页 | 标题旁 ••• 菜单「下载全部歌曲」；超过 10 首出现「在歌单里搜索歌曲」筛选框 |
+| 播放 | AVPlayer 队列播放、顺序 / 随机 / 单曲循环、上一首（>4 秒回到开头）、下一首、拖动进度、后台播放、锁屏与控制中心信息及远程控制、来电/音频中断恢复 |
+| 音源 | 网易云 weapi（AES-128-CBC ×2 + 无填充 RSA，CommonCrypto + 自写大整数）、波点（kuwotest 签名）；波点歌曲优先用网易云同名同主艺人同长度（±12 秒）的「双胞胎」播放地址与封面歌词，没有再用波点自身地址 |
+| 播放页 | 封面 / 歌词双页（左右滑或点封面切换），歌词只在点中文字时跳进度、点空白处回到封面；封面下拉 >120pt 关闭；圆点指示；爱心收藏；竖屏手机布局 + 横屏两栏布局；30Hz 刷新进度与歌词高亮 |
+| 账号 | 网易云：手机验证码登录（60 秒倒计时）、密码登录、扫码登录（2 秒轮询，800/802/803）；波点：扫码登录（二维码内容为波点登录页 URL，2.5 秒轮询，2 过期 / 3 确认后登录并合并收藏）；两个账号互相独立，可分别退出 |
+| 设置 | 账号与登录状态、播放模式、播放音质 / 下载音质、管理已下载歌曲、删除全部本地歌曲 |
+| 下载 | 音频 + 500px 封面 + 歌词三件套保存到「文件」App 可见的 `Documents/Music`（歌名 - 歌手.mp3/.jpg/.lrc + index.json），本地优先播放，旧文件自动补齐封面与歌词 |
+| 横屏 | 左侧 92pt 竖向标签栏（胶囊高亮），右侧内容限宽 720 居中，迷你播放器在底部居中 |
+
+## 2. 在 Mac 上构建
+
+1. 安装 Xcode（App Store 或 Apple Developer 下载，建议 Xcode 14 及以上）。
+2. 解压源码，双击 `MingkangMusic/MingkangMusic.xcodeproj`。
+3. 选中左侧工程 `MingkangMusic` → Target `MingkangMusic` → **Signing & Capabilities**：
+   - 勾选 **Automatically manage signing**；
+   - **Team** 选你的 Apple ID（Personal Team 即可，免费账号签名有效期 7 天）；
+   - Bundle Identifier 默认 `com.mingkang.music`，如与别人冲突可改成 `com.你的名字.mingkangmusic`（不需要改代码）。
+4. 顶部设备选择一台 iPhone（真机需信任开发者证书：设置 → 通用 → VPN与设备管理 → 信任）或模拟器，按 ⌘R 运行。
+5. 真机首次运行后，如需后台播放正常，请在系统设置里确认没有开启低电量限制即可。
+
+## 3. 打包成 IPA
+
+### 方式 A：Xcode 归档（有付费开发者账号推荐）
+
+1. 菜单 **Product → Archive**；
+2. Organizer 里点 **Distribute App → Ad Hoc / Development / App Store Connect**，导出 `.ipa`；
+3. 没有付费账号时，用 Xcode 的 **Product → Archive** 后选 **Distribute App → Development** 也可以导出带 7 天有效期的 `.ipa`（需在设备上信任证书）。
+
+### 方式 B：命令行（免费账号也能出 IPA）
+
+```bash
+cd MingkangMusic
+xcodebuild -project MingkangMusic.xcodeproj -scheme MingkangMusic \
+  -configuration Release -sdk iphoneos -derivedDataPath build \
+  -allowProvisioningUpdates \
+  DEVELOPMENT_TEAM=你的TeamID \
+  CODE_SIGN_STYLE=Automatic build
+
+mkdir -p Payload
+cp -R build/Build/Products/Release-iphoneos/MingkangMusic.app Payload/
+zip -qr MingkangMusic.ipa Payload
+```
+
+得到的 `MingkangMusic.ipa` 即安装包，可用 Apple Configurator、爱思助手、AltStore、Sideloadly 等工具安装到设备。
+
+### 方式 C：不签名 IPA + 侧载工具重签（没有 Mac 时的常见做法）
+
+```bash
+# 在 Mac 上只构建不签名：
+xcodebuild -project MingkangMusic.xcodeproj -scheme MingkangMusic \
+  -configuration Release -sdk iphoneos -derivedDataPath build \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+
+mkdir -p Payload
+cp -R build/Build/Products/Release-iphoneos/MingkangMusic.app Payload/
+zip -qr MingkangMusic-unsigned.ipa Payload
+```
+
+把 `MingkangMusic-unsigned.ipa` 拖给 **Sideloadly / AltStore / 爱思助手**，用你自己的 Apple ID 重签后即可安装（免费账号 7 天后需重签）；越狱或 TrollStore 设备可直接安装未签名包。
+
+## 4. 源码结构
+
+```
+MingkangMusic/
+├── MingkangMusic.xcodeproj/          Xcode 工程（含共享 Scheme）
+└── MingkangMusic/
+    ├── AppDelegate.swift             启动、后台音频会话
+    ├── SceneDelegate.swift           窗口与隐藏导航栏的 NavController
+    ├── MainViewController.swift      三标签主界面、首页/搜索/我的、列表、收藏/歌单、下载与收藏菜单
+    ├── PlayerViewController.swift    播放页（封面/歌词、竖屏与横屏布局）
+    ├── Pages.swift                   设置、音质、播放模式、本地管理、账号与登录（验证码/密码/扫码/波点扫码）
+    ├── UIComponents.swift            歌曲行、入口行、设置行、迷你播放器、标签栏、卡片等组件
+    ├── Player.swift                  AVPlayer 播放引擎、队列、播放模式、锁屏控制
+    ├── NeteaseAPI.swift / Weapi.swift        网易云接口与 weapi 加密
+    ├── BodianAPI.swift / CryptoUtil.swift    波点接口、MD5
+    ├── Services.swift                封面/歌词解析与加载、双胞胎匹配、歌词 LRC 解析
+    ├── Downloads.swift               下载与本地文件管理、封面歌词补齐
+    ├── Store.swift                   状态持久化（收藏、最近、设置、账号、缓存、本地索引）
+    ├── Models.swift                  Song / Quality / PlayMode 与双源合并规则
+    ├── HTTP.swift                    网络封装
+    ├── Theme.swift                   配色、通用控件、Toast
+    ├── Info.plist                    后台音频、文件共享、横竖屏、ATS
+    └── Assets.xcassets               App 图标（18 个尺寸，来自安卓版图标）
+```
+
+## 5. 与安卓版的已知差异
+
+- 安卓设置里的「语言」页与账号页的「扫码不行？打开官方网页登录（内置 WebView）」在 iOS 版未实现（系统 WebView 登录拿 Cookie 的方式与安卓不同，且非必需路径）。其余登录方式（网易云验证码、密码、扫码；波点扫码）均已实现。
+- 下载目录在 iOS 上是应用沙盒的 `Documents/Music`（开启文件共享后可在「文件」App 的「我的 iPhone → 明康音乐」里看到），而不是安卓的 `Android/data/.../downloads`。
+- iOS 后台保活由系统 `UIBackgroundModes: audio` 提供，与安卓前台服务不同；被系统强杀后不会自动续播。
+- 安卓的离线本地推荐、热歌榜缓存等逻辑保持一致；首次启动时无播放记录，迷你播放器显示「未播放」。
+
+## 6. 常见问题
+
+- **编译报 Signing 错误**：在 Signing & Capabilities 里选一个 Team（自己的 Apple ID 即可），或把 Bundle ID 改成唯一的。
+- **波点歌曲不能播放**：未登录时波点只给部分歌曲试听权限；在「我的 → 设置 → 账号与登录」扫码登录波点，或优先播放与网易云匹配的版本。
+- **下载的歌曲在哪里**：系统「文件」App → 浏览 → 我的 iPhone → 明康音乐 → Music，里面有 mp3、jpg、lrc 和 index.json。
+- **锁屏没有封面/歌词**：锁屏控制依赖系统「音乐」的正在播放信息，封面异步加载，稍等一两秒即可。
