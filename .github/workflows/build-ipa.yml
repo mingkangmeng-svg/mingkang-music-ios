@@ -35,17 +35,6 @@ jobs:
           ls -lh out
           unzip -l out/MingkangMusic-1.0.11-unsigned.ipa | head -40
 
-      - name: Fake-sign with ldid (for TrollStore)
-        continue-on-error: true
-        run: |
-          brew install ldid
-          APP=$(find Payload -maxdepth 1 -name '*.app' -type d | head -n 1)
-          EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")
-          ldid -S "$APP/$EXE"
-          ldid -h "$APP/$EXE" | head -5
-          zip -qry out/MingkangMusic-1.0.11-ldid.ipa Payload
-          ls -lh out
-
       - uses: actions/upload-artifact@v4
         with:
           name: MingkangMusic-ipa
