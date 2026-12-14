@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
@@ -25,18 +25,29 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build
 
-      - name: Package IPA
+      - name: Package unsigned IPA
         run: |
-          mkdir -p Payload
+          mkdir -p Payload out
           APP_PATH=$(find build/Build/Products -name '*.app' -type d | head -n 1)
           echo "app: $APP_PATH"
           cp -R "$APP_PATH" Payload/
-          zip -qry MingkangMusic-unsigned.ipa Payload
-          ls -lh MingkangMusic-unsigned.ipa
-          unzip -l MingkangMusic-unsigned.ipa | head -40
+          zip -qry out/MingkangMusic-1.0.11-unsigned.ipa Payload
+          ls -lh out
+          unzip -l out/MingkangMusic-1.0.11-unsigned.ipa | head -40
+
+      - name: Fake-sign with ldid (for TrollStore)
+        continue-on-error: true
+        run: |
+          brew install ldid
+          APP=$(find Payload -maxdepth 1 -name '*.app' -type d | head -n 1)
+          EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")
+          ldid -S "$APP/$EXE"
+          ldid -h "$APP/$EXE" | head -5
+          zip -qry out/MingkangMusic-1.0.11-ldid.ipa Payload
+          ls -lh out
 
       - uses: actions/upload-artifact@v4
         with:
-          name: MingkangMusic-unsigned-ipa
-          path: MingkangMusic-unsigned.ipa
+          name: MingkangMusic-ipa
+          path: out/*.ipa
           retention-days: 14

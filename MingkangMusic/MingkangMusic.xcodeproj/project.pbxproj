@@ -25,6 +25,7 @@
 		6E8E88B35EA3C051BF3A861F /* UIComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA6CAE2221DB613EE2E82094 /* UIComponents.swift */; };
 		F7565810420C93D64AF9008D /* Weapi.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE86997819400BE9CFE08255 /* Weapi.swift */; };
 		A6070B9CF28E71610AA267AE /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A790BB479B2477E3A634A1EB /* Assets.xcassets */; };
+		C0FFEE01A1B2C3D4E5F60001 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = C0FFEE01A1B2C3D4E5F60002 /* InfoPlist.strings */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -48,6 +49,8 @@
 		A790BB479B2477E3A634A1EB /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B15A13ACECE86FF5B996CE6C /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		098A560F874C015D2FAE27A1 /* MingkangMusic.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MingkangMusic.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		C0FFEE01A1B2C3D4E5F60003 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		C0FFEE01A1B2C3D4E5F60004 /* zh-Hant */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hant"; path = "zh-Hant.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -99,11 +102,24 @@
 				EE86997819400BE9CFE08255 /* Weapi.swift */,
 				A790BB479B2477E3A634A1EB /* Assets.xcassets */,
 				B15A13ACECE86FF5B996CE6C /* Info.plist */,
+				C0FFEE01A1B2C3D4E5F60002 /* InfoPlist.strings */,
 			);
 			path = MingkangMusic;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
+
+/* Begin PBXVariantGroup section */
+		C0FFEE01A1B2C3D4E5F60002 /* InfoPlist.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				C0FFEE01A1B2C3D4E5F60003 /* zh-Hans */,
+				C0FFEE01A1B2C3D4E5F60004 /* zh-Hant */,
+			);
+			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
 
 /* Begin PBXNativeTarget section */
 		42AEFBAE01D2DFD981F7DA7D /* MingkangMusic */ = {
@@ -146,6 +162,7 @@
 				en,
 				Base,
 				"zh-Hans",
+				"zh-Hant",
 			);
 			mainGroup = 518DA81DB9B99529C0C0AEBE;
 			productRefGroup = 2F3A6B1E78F896718625FF06 /* Products */;
@@ -163,6 +180,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A6070B9CF28E71610AA267AE /* Assets.xcassets in Resources */,
+				C0FFEE01A1B2C3D4E5F60001 /* InfoPlist.strings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
