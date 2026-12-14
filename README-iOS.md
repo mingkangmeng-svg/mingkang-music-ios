@@ -4,7 +4,7 @@
 
 - 应用名：明康音乐
 - Bundle ID：`com.mingkang.music`
-- 版本：1.0.9 (109)
+- 版本：1.0.10 (1010)
 - 最低系统：iOS 14.0
 - 工程文件：`MingkangMusic.xcodeproj`（用 Xcode 打开，已带共享 Scheme `MingkangMusic`）
 
@@ -207,3 +207,28 @@ MingkangMusic/
 | `Store.swift` | 启动时自动修复错扩展名音频 |
 | `PlayerViewController.swift` | 歌词手动滑动时暂停自动跟随、松手 4 秒后恢复 |
 | `Pages.swift` / `Info.plist` | 切换音质触发当前曲目重载；版本 1.0.9 (109) |
+
+
+## 10. 1.0.10 修复：封面显示 & 歌词点击区域
+
+### 封面显示
+
+- **封面独立自排版**：播放页封面改为 `CoverPageView` 自己算布局——始终是居中的正方形，左右各留 24pt（横屏 12pt），上下自动居中，不再依赖控制器 `layoutSubviews` 的调用顺序，也不会被拉成贴满屏幕宽的非正方形区域（之前截图里封面顶到左右屏幕边缘、上下被放大裁切）。
+- **比例与圆角**：封面用 `bounds + center` 摆放、`cornerCurve = .continuous`，与播放/暂停时的 0.86 缩放动画互不干扰；圆角 7.5% 并同步 `shadowPath`。
+- **高清封面**：播放页封面请求由 `param=800y800` 提到 `param=1024y1024`，3x 屏上不再发虚；URL 里已有 `param=` 时会替换而不是叠加，并兼容 `//` 与 `http://` 地址。
+- **换歌不再残留旧封面**：图片加载器在新地址开始时立刻清空旧图（同时仍用 `loadKey` 防止异步回调串图）；封面未加载/无封面时显示深色圆角块 + 音符占位图标。
+- **加载失败兜底**：网络封面 403/404 或图片损坏时，自动通过详情接口（网易云）或双胞胎匹配（波点）重新取一次封面地址；本地封面文件损坏时退回网络封面；都失败时回到占位图标而不是空白。
+
+### 歌词点击区域
+
+- **只有点到文字才跳进度**：`LyricLabel` 重写 `hitTest`，用 `sizeThatFits` 算出文字实际占用的矩形（水平居中，外加 6pt 横向 / 3pt 纵向容差）。点在文字上才触发该行跳转；点在整行左右空白处返回 `nil`，事件落到滚动视图上。
+- **点空白切回封面**：空白点击触发 `lyricBlankTap` → `showPage(0)` 切回封面页；歌词之间的空隙、上下留白同样生效。
+- 手动滑动歌词暂停自动跟随、松手 4 秒恢复、点歌词后恢复跟随等 1.0.9 的行为保持不变。
+
+### 按文件
+
+| 文件 | 改动 |
+| --- | --- |
+| `PlayerViewController.swift` | 新增 `CoverPageView`（自排版正方形封面、占位图标、圆角阴影）；`LyricLabel` 增加文字区域 `hitTest`；封面请求 1024；移除旧 `layoutCover` |
+| `Services.swift` | `ImageLoader` 换图先清旧图、校验 HTTP 状态、后台解码、失败回调；`loadCover` 增加本地/网络封面失败兜底与详情接口重解析；新增 `normalizeCoverURL` |
+| `Info.plist` / `Pages.swift` | 版本号 1.0.10 (1010) |

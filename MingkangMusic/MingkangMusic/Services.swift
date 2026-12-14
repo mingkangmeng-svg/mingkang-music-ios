@@ -25,54 +25,91 @@ final class ImageLoader {
         cache.totalCostLimit = 80 * 1024 * 1024
     }
 
-    func load(_ urlString: String, into view: UIImageView) {
+    func load(_ urlString: String, into view: UIImageView, completion: ((Bool) -> Void)? = nil) {
         if urlString.isEmpty {
             view.loadKey = nil
             view.image = nil
+            completion?(false)
             return
         }
+        // 换了图片地址（换歌 / 复用 cell）：先清掉上一张，避免继续显示旧封面
+        let isNewTarget = view.loadKey != urlString
         view.loadKey = urlString
         if let hit = cache.object(forKey: urlString as NSString) {
             view.image = hit
+            completion?(true)
             return
         }
-        guard let url = URL(string: urlString) else { return }
+        if isNewTarget { view.image = nil }
+        guard let url = URL(string: urlString) else {
+            view.image = nil
+            completion?(false)
+            return
+        }
         var req = URLRequest(url: url)
         req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
-        session.dataTask(with: req) { [weak self] data, _, _ in
-            guard let data = data, let raw = UIImage(data: data) else { return }
-            // force the decode off the main thread so scrolling stays smooth
-            let decoded: UIImage
-            if raw.size.width > 0 && raw.size.height > 0 {
-                let fmt = UIGraphicsImageRendererFormat()
-                fmt.scale = 1
-                let renderer = UIGraphicsImageRenderer(size: raw.size, format: fmt)
-                decoded = renderer.image { _ in raw.draw(at: .zero) }
-            } else {
-                decoded = raw
+        session.dataTask(with: req) { [weak self] data, response, _ in
+            let okStatus: Bool
+            if let http = response as? HTTPURLResponse { okStatus = (200..<300).contains(http.statusCode) } else { okStatus = true }
+            guard okStatus, let data = data, data.count > 512, let raw = UIImage(data: data),
+                  raw.size.width > 0, raw.size.height > 0 else {
+                DispatchQueue.main.async {
+                    guard view.loadKey == urlString else { return }
+                    view.image = nil
+                    completion?(false)
+                }
+                return
             }
+            // force the decode off the main thread so scrolling stays smooth
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1
+            let renderer = UIGraphicsImageRenderer(size: raw.size, format: fmt)
+            let decoded = renderer.image { _ in raw.draw(at: .zero) }
             self?.cache.setObject(decoded, forKey: urlString as NSString, cost: data.count)
             DispatchQueue.main.async {
-                if view.loadKey == urlString { view.image = decoded }
+                guard view.loadKey == urlString else { return }
+                view.image = decoded
+                completion?(true)
             }
         }.resume()
     }
 
-    func loadFile(_ path: String, into view: UIImageView) {
-        guard FileManager.default.fileExists(atPath: path) else { return }
+    func loadFile(_ path: String, into view: UIImageView, completion: ((Bool) -> Void)? = nil) {
+        guard FileManager.default.fileExists(atPath: path) else {
+            view.image = nil
+            completion?(false)
+            return
+        }
         let key = "file:" + path
+        let isNewTarget = view.loadKey != key
         view.loadKey = key
         if let hit = cache.object(forKey: key as NSString) {
             view.image = hit
+            completion?(true)
             return
         }
+        if isNewTarget { view.image = nil }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let raw = UIImage(contentsOfFile: path) else { return }
+            guard let raw = UIImage(contentsOfFile: path), raw.size.width > 0 else {
+                DispatchQueue.main.async {
+                    guard view.loadKey == key else { return }
+                    view.image = nil
+                    completion?(false)
+                }
+                return
+            }
+            // 同样在后台解码，避免首次显示大图卡顿
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1
+            let renderer = UIGraphicsImageRenderer(size: raw.size, format: fmt)
+            let decoded = renderer.image { _ in raw.draw(at: .zero) }
             if let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
-                self?.cache.setObject(raw, forKey: key as NSString, cost: data.count)
+                self?.cache.setObject(decoded, forKey: key as NSString, cost: data.count)
             }
             DispatchQueue.main.async {
-                if view.loadKey == key { view.image = raw }
+                guard view.loadKey == key else { return }
+                view.image = decoded
+                completion?(true)
             }
         }
     }
@@ -202,43 +239,94 @@ enum Services {
         return await lyricText(for: song)
     }
 
-    static func coverURLString(for song: Song, size: Int) -> String {
-        var c = song.pic
+    static func normalizeCoverURL(_ raw: String, size: Int) -> String {
+        var c = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if c.isEmpty { return "" }
+        if c.hasPrefix("//") { c = "https:" + c }
         if c.hasPrefix("http://") { c = "https://" + c.dropFirst(7) }
-        if c.contains("music.126.net") {
-            c += (c.contains("?") ? "&" : "?") + "param=\(size)y\(size)"
+        if c.contains("music.126.net") || c.contains("126.net") {
+            let param = "param=\(size)y\(size)"
+            if c.range(of: "param=[0-9]+y[0-9]+", options: .regularExpression) != nil {
+                c = c.replacingOccurrences(of: "param=[0-9]+y[0-9]+", with: param, options: .regularExpression)
+            } else {
+                c += (c.contains("?") ? "&" : "?") + param
+            }
         }
         return c
+    }
+
+    static func coverURLString(for song: Song, size: Int) -> String {
+        normalizeCoverURL(song.pic, size: size)
+    }
+
+    /// 绕过 song.pic 重新去接口要一次封面地址（旧缓存里封面地址失效/为空时兜底）。
+    private static func freshCoverUrl(for song: Song) async -> String {
+        if song.source == 1 {
+            return (await neteaseTwin(for: song))?.pic ?? ""
+        }
+        if song.source == 0 {
+            if let d = try? await NeteaseAPI.songDetail(ids: [song.id]), let first = d.first {
+                return first.pic
+            }
+        }
+        return ""
     }
 
     /// Local cover first, then the network (resolving missing artwork through the twin / detail API).
     static func loadCover(for song: Song, into view: UIImageView, size: Int = 300) {
         if let path = Store.shared.localArtPath(for: song) {
-            ImageLoader.shared.loadFile(path, into: view)
+            ImageLoader.shared.loadFile(path, into: view) { ok in
+                guard !ok else { return }
+                // 本地封面文件损坏：退回网络封面
+                loadNetworkCover(for: song, into: view, size: size)
+            }
             return
         }
+        loadNetworkCover(for: song, into: view, size: size)
+    }
+
+    private static func loadNetworkCover(for song: Song, into view: UIImageView, size: Int) {
         let url = coverURLString(for: song, size: size)
         if !url.isEmpty {
-            ImageLoader.shared.load(url, into: view)
+            ImageLoader.shared.load(url, into: view) { ok in
+                guard !ok else { return }
+                // 封面地址失效（403/404 或图片损坏）：重新解析一次地址再试
+                let resolveKey = "resolve:" + song.key + ":\(size)"
+                view.loadKey = resolveKey
+                Task {
+                    var fresh = await freshCoverUrl(for: song)
+                    if fresh.isEmpty && song.source == 1 { fresh = await coverUrl(for: song) }
+                    let alt = normalizeCoverURL(fresh, size: size)
+                    await MainActor.run {
+                        guard view.loadKey == resolveKey else { return }
+                        guard !alt.isEmpty, alt != url else {
+                            view.image = nil
+                            return
+                        }
+                        ImageLoader.shared.load(alt, into: view)
+                    }
+                }
+            }
             return
         }
         if song.source == 2 {
-            view.loadKey = nil
+            view.loadKey = "none:" + song.key
             view.image = nil
             return
         }
-        let key = "resolve:" + song.key
+        let key = "resolve:" + song.key + ":\(size)"
         view.loadKey = key
         view.image = nil
         Task {
-            let resolved = await coverUrl(for: song)
+            var resolved = await coverUrl(for: song)
+            if resolved.isEmpty { resolved = await freshCoverUrl(for: song) }
             await MainActor.run {
                 guard view.loadKey == key else { return }
-                if resolved.isEmpty {
+                let norm = normalizeCoverURL(resolved, size: size)
+                if norm.isEmpty {
                     view.image = nil
                 } else {
-                    ImageLoader.shared.load(resolved, into: view)
+                    ImageLoader.shared.load(norm, into: view)
                 }
             }
         }

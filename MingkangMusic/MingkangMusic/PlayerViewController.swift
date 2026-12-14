@@ -82,12 +82,87 @@ final class GradientView: UIView {
 
 final class LyricLabel: TapLabel {
     var insets = UIEdgeInsets(top: 7, left: 10, bottom: 7, right: 10)
+    /// 文字四周额外放宽一点可点范围，避免短句点不中
+    private let tapSlopX: CGFloat = 6
+    private let tapSlopY: CGFloat = 3
+
     override func drawText(in rect: CGRect) {
         super.drawText(in: rect.inset(by: insets))
     }
     override var intrinsicContentSize: CGSize {
         let s = super.intrinsicContentSize
         return CGSize(width: s.width + insets.left + insets.right, height: s.height + insets.top + insets.bottom)
+    }
+
+    /// 只计算文字真正占用的矩形（标签本身是整行宽，左右空白不算文字）。
+    private var textHitRect: CGRect {
+        let maxW = max(1, bounds.width - insets.left - insets.right)
+        let fit = super.sizeThatFits(CGSize(width: maxW, height: .greatestFiniteMagnitude))
+        let w = min(maxW, ceil(fit.width))
+        let h = min(max(0, bounds.height - insets.top - insets.bottom), ceil(fit.height))
+        return CGRect(x: (bounds.width - w) / 2, y: (bounds.height - h) / 2, width: w, height: h)
+    }
+
+    /// 点中文字才响应跳进度；点到左右/上下的空白返回 nil，让点击落到滚动视图上（切回封面）。
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return nil }
+        let hit = textHitRect.insetBy(dx: -tapSlopX, dy: -tapSlopY)
+        return hit.contains(point) ? self : nil
+    }
+}
+
+// MARK: - cover page
+
+/// 封面页：自己负责把封面排成居中的正方形（左右留白、不贴边、不拉伸），
+/// 并处理占位图标与圆角阴影。放在独立视图里，不依赖控制器 layout 的调用顺序。
+final class CoverPageView: UIView {
+    let wrap = UIView()
+    let imageView = UIImageView()
+    private let placeholderIcon = UIImageView()
+    var horizontalInset: CGFloat = 24 { didSet { setNeedsLayout() } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = false
+
+        wrap.backgroundColor = UIColor(hex: 0x242430)
+        wrap.layer.cornerCurve = .continuous
+        wrap.layer.shadowColor = UIColor.black.cgColor
+        wrap.layer.shadowOpacity = 0.35
+        wrap.layer.shadowRadius = 22
+        wrap.layer.shadowOffset = CGSize(width: 0, height: 18)
+        addSubview(wrap)
+
+        // 占位图标垫在封面下面：封面还没加载或没有封面时透出来
+        placeholderIcon.image = symbolImage("music.note", pointSize: 64, weight: .regular)
+        placeholderIcon.tintColor = UIColor.white.withAlphaComponent(0.22)
+        placeholderIcon.contentMode = .center
+        placeholderIcon.isUserInteractionEnabled = false
+        wrap.addSubview(placeholderIcon)
+
+        imageView.contentMode = .scaleAspectFill
+        imageView.clipsToBounds = true
+        imageView.backgroundColor = .clear
+        imageView.layer.cornerCurve = .continuous
+        wrap.addSubview(imageView)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width, h = bounds.height
+        guard w > 0, h > 0 else { return }
+        let side = max(60, min(w - horizontalInset * 2, h - 8))
+        let size = CGSize(width: side, height: side)
+        wrap.frame = CGRect(x: (w - side) / 2, y: (h - side) / 2, width: side, height: side)
+        let radius = side * 0.075
+        wrap.layer.cornerRadius = radius
+        imageView.layer.cornerRadius = radius
+        // 用 bounds + center 而不是 frame：封面有播放/暂停的缩放 transform，直接改 frame 会错位
+        imageView.bounds = CGRect(origin: .zero, size: size)
+        imageView.center = CGPoint(x: side / 2, y: side / 2)
+        placeholderIcon.frame = CGRect(origin: .zero, size: size)
+        wrap.layer.shadowPath = UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: radius).cgPath
     }
 }
 
@@ -99,9 +174,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     private let shade = GradientView()
     private let closeButton = UIButton(type: .custom)
     private let pager = UIView()
-    private let coverPage = UIView()
-    private let coverWrap = UIView()
-    private let coverImage = UIImageView()
+    private let coverPage = CoverPageView()
+    private var coverImage: UIImageView { coverPage.imageView }
     private let lyricPage = UIView()
     private let lyricScroll = UIScrollView()
     private let lyricStack = UIStackView()
@@ -162,17 +236,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         pager.clipsToBounds = false
         view.addSubview(pager)
 
-        coverPage.clipsToBounds = false
         pager.addSubview(coverPage)
-        coverWrap.layer.shadowColor = UIColor.black.cgColor
-        coverWrap.layer.shadowOpacity = 0.35
-        coverWrap.layer.shadowRadius = 22
-        coverWrap.layer.shadowOffset = CGSize(width: 0, height: 18)
-        coverPage.addSubview(coverWrap)
-        coverImage.contentMode = .scaleAspectFill
-        coverImage.clipsToBounds = true
-        coverImage.backgroundColor = UIColor(hex: 0x242430)
-        coverWrap.addSubview(coverImage)
         let coverTap = UITapGestureRecognizer(target: self, action: #selector(coverTapped))
         coverPage.addGestureRecognizer(coverTap)
         let pan = UIPanGestureRecognizer(target: self, action: #selector(coverPanned(_:)))
@@ -315,7 +379,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             coverPage.frame = pager.bounds
             lyricPage.frame = pager.bounds
             lyricScroll.frame = lyricPage.bounds
-            layoutCover(side: min(col1W, pagerH - 6))
+            coverPage.horizontalInset = 12
             lyricScroll.contentInset = UIEdgeInsets(top: pagerH * 0.18, left: 0, bottom: pagerH * 0.30, right: 0)
 
             let groupH: CGFloat = 56 + 10 + 14 + 4 + 16 + 10 + 72
@@ -357,7 +421,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             coverPage.frame = pager.bounds
             lyricPage.frame = pager.bounds
             lyricScroll.frame = lyricPage.bounds
-            layoutCover(side: min(w - 48, pagerH - 4))
+            coverPage.horizontalInset = 24
             lyricScroll.contentInset = UIEdgeInsets(top: pagerH * 0.22, left: 0, bottom: pagerH * 0.36, right: 0)
 
             dots.frame = CGRect(x: 0, y: dotsY, width: w, height: dotsH)
@@ -386,15 +450,6 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         }
     }
 
-    private func layoutCover(side: CGFloat) {
-        let s = max(60, side)
-        let x = (coverPage.bounds.width - s) / 2
-        let y = (coverPage.bounds.height - s) / 2
-        coverWrap.frame = CGRect(x: x, y: y, width: s, height: s)
-        coverImage.frame = coverWrap.bounds
-        coverImage.layer.cornerRadius = s * 0.08
-    }
-
     // MARK: player sync
 
     @objc private func playerChanged() {
@@ -421,7 +476,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         guard let song = song else { return }
         nameLabel.text = song.name
         artistLabel.text = song.artist.isEmpty ? "未知歌手" : song.artist
-        Services.loadCover(for: song, into: coverImage, size: 800)
+        Services.loadCover(for: song, into: coverImage, size: 1024)
         Services.loadCover(for: song, into: bgImageView, size: 300)
         refreshFav(song)
         loadLyrics(for: song)
