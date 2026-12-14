@@ -124,7 +124,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private var lyricBlankTap: UITapGestureRecognizer!
     private var progressTimer: Timer?
     private var lastSec = -1
-    private var lastDur = -1
+    private var lastDur: Double = -1
     private var lyricLoadToken = 0
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
