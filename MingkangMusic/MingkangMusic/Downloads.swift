@@ -46,20 +46,34 @@ final class DownloadManager {
         let stem = song.fileStem
         let dir = store.musicDir
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        let audioFile = dir.appendingPathComponent(stem + ".mp3")
         let coverFile = dir.appendingPathComponent(stem + ".jpg")
         let lyricFile = dir.appendingPathComponent(stem + ".lrc")
 
         let downloadQuality = store.state.settings.downloadQuality.isEmpty ? "standard" : store.state.settings.downloadQuality
         let url = try await Services.resolveUrl(for: song, level: downloadQuality)
-        let audioData = try await HTTP.bytes(url: url, headers: ["User-Agent": HTTP.UA], timeout: 60)
-        if audioData.count < 10240 { throw HTTPError("音频下载失败") }
+        // 流式落盘：无损 FLAC 动辄 30-60MB，整首读进内存既慢又容易超时失败
+        let tmpFile = dir.appendingPathComponent(stem + ".part")
+        defer { try? fm.removeItem(at: tmpFile) }
+        let resp = try await HTTP.downloadFile(url: url, headers: ["User-Agent": HTTP.UA], to: tmpFile, timeout: 300)
+        let size = ((try? fm.attributesOfItem(atPath: tmpFile.path))?[.size] as? NSNumber)?.intValue ?? 0
+        if size < 10240 { throw HTTPError("音频下载失败") }
+        let headData = AudioFormat.head(path: tmpFile.path, length: 64)
         // reject html error pages returned with status 200
-        if let head = String(data: audioData.prefix(64), encoding: .utf8)?.lowercased(),
+        if let head = String(data: headData, encoding: .utf8)?.lowercased(),
            head.contains("<!doctype") || head.contains("<html") {
             throw HTTPError("音频下载失败")
         }
-        try audioData.write(to: audioFile, options: .atomic)
+        // 按真实文件头决定扩展名：网易云无损返回的是 FLAC，存成 .mp3 会导致本地播放解析失败
+        let contentType = resp.value(forHTTPHeaderField: "Content-Type") ?? ""
+        let ext = AudioFormat.extensionFor(data: headData, contentType: contentType, url: url)
+        let finalAudio = dir.appendingPathComponent(stem + "." + ext)
+        for e in AudioFormat.exts where e != ext {
+            let old = dir.appendingPathComponent(stem + "." + e)
+            if fm.fileExists(atPath: old.path) { try? fm.removeItem(at: old) }
+        }
+        try? fm.removeItem(at: finalAudio)
+        try fm.moveItem(at: tmpFile, to: finalAudio)
+        let audioFile = finalAudio
 
         let pic = await Services.coverUrl(for: song)
         if !pic.isEmpty {

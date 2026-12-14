@@ -120,7 +120,7 @@ enum BodianAPI {
         return normList(list)
     }
 
-    static func audioUrl(_ id: String) async throws -> String {
+    static func audioUrl(_ id: String, preferHigh: Bool = true) async throws -> String {
         let right = try await call(API_HOST, "/api/play/music/v2/checkRight",
                                    params: [("musicId", id), ("freeSign", "")],
                                    body: ["musicId": id, "freeSign": ""], method: "GET", signed: true)
@@ -137,7 +137,9 @@ enum BodianAPI {
         }
         let st = currentState()
         var lastErr: Error?
-        for (format, br) in [("mp3", "320kmp3"), ("mp3", "128kmp3")] {
+        let candidates = preferHigh ? [("mp3", "320kmp3"), ("mp3", "128kmp3")]
+                                    : [("mp3", "128kmp3"), ("mp3", "320kmp3")]
+        for (format, br) in candidates {
             do {
                 let body: [String: Any] = ["devId": st.deviceId, "musicId": id, "format": format, "br": br, "freeSign": ""]
                 let j = try await call(API_HOST, "/api/play/music/v2/audioUrl",

@@ -236,3 +236,52 @@ enum PlayMode: String, CaseIterable {
     }
     static func name(_ raw: String) -> String { (PlayMode(rawValue: raw) ?? .order).title }
 }
+
+// MARK: - Audio file format
+
+/// 通过文件头判断真实音频格式。
+/// 下载接口在「无损」时返回的是 FLAC 流，过去一律存成 .mp3，AVPlayer 按扩展名解析就会失败
+/// （表现就是无损/大体积音频点了播不出来），这里统一识别后按正确扩展名落盘。
+enum AudioFormat {
+    static let exts = ["mp3", "flac", "m4a", "wav", "ogg", "aac"]
+
+    static func head(path: String, length: Int = 16) -> Data {
+        guard let fh = FileHandle(forReadingAtPath: path) else { return Data() }
+        defer { try? fh.close() }
+        return fh.readData(ofLength: length)
+    }
+
+    /// 只根据文件头识别；无法判断时返回 nil。
+    static func sniff(data: Data) -> String? {
+        let b = [UInt8](data)
+        func at(_ i: Int) -> UInt8 { i < b.count ? b[i] : 0 }
+        guard b.count >= 4 else { return nil }
+        if b[0] == 0x66, b[1] == 0x4C, b[2] == 0x61, b[3] == 0x43 { return "flac" } // fLaC
+        if b[0] == 0x4F, b[1] == 0x67, b[2] == 0x67, b[3] == 0x53 { return "ogg" }  // OggS
+        if b.count >= 12, b[0] == 0x52, b[1] == 0x49, b[2] == 0x46, b[3] == 0x46,
+           b[8] == 0x57, b[9] == 0x41, b[10] == 0x56, b[11] == 0x45 { return "wav" } // RIFF..WAVE
+        if b.count >= 8, b[4] == 0x66, b[5] == 0x74, b[6] == 0x79, b[7] == 0x70 { return "m4a" } // ....ftyp
+        if b[0] == 0x49, b[1] == 0x44, b[2] == 0x33 { return "mp3" } // ID3
+        if b[0] == 0xFF, (b[1] & 0xE0) == 0xE0 {
+            return (b[1] & 0x06) == 0 ? "aac" : "mp3" // ADTS AAC 的 layer 位为 00
+        }
+        return nil
+    }
+
+    static func sniff(path: String) -> String? {
+        sniff(data: head(path: path))
+    }
+
+    static func extensionFor(data: Data, contentType: String = "", url: String = "") -> String {
+        if let s = sniff(data: data) { return s }
+        let ct = contentType.lowercased()
+        if ct.contains("flac") { return "flac" }
+        if ct.contains("mpeg") || ct.contains("mp3") { return "mp3" }
+        if ct.contains("mp4") || ct.contains("m4a") || ct.contains("aac") { return "m4a" }
+        if ct.contains("ogg") { return "ogg" }
+        if ct.contains("wav") { return "wav" }
+        let ext = URL(string: url)?.pathExtension.lowercased() ?? ""
+        if exts.contains(ext) { return ext }
+        return "mp3"
+    }
+}

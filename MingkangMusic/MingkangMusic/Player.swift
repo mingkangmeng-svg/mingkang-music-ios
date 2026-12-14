@@ -30,6 +30,8 @@ final class Player {
 
     private var retried = false
     private var consecutiveFailures = 0
+    /// 切换播放音质后重新加载当前歌曲时，用来恢复进度与播放状态
+    private var resumeAfterReload: (time: Double, active: Bool)?
     private var token = 0
     private var artworkKey = ""
 
@@ -205,6 +207,7 @@ final class Player {
         index = max(0, min(startIndex, list.count - 1))
         retried = false
         consecutiveFailures = 0
+        resumeAfterReload = nil
         Task { await playCurrent() }
     }
 
@@ -213,6 +216,7 @@ final class Player {
         token += 1
         let myToken = token
         retried = false
+        resumeAfterReload = nil
 
         activateSession()
         Store.shared.addRecent(song)
@@ -228,12 +232,12 @@ final class Player {
         attach(item, for: song)
     }
 
-    private func makeItem(for song: Song) async -> AVPlayerItem? {
+    private func makeItem(for song: Song, level: String? = nil) async -> AVPlayerItem? {
         if let local = Store.shared.localAudioPath(for: song) {
             return AVPlayerItem(url: URL(fileURLWithPath: local))
         }
         do {
-            let urlString = try await Services.resolveUrl(for: song)
+            let urlString = try await Services.resolveUrl(for: song, level: level)
             guard !urlString.isEmpty, let url = URL(string: urlString) else {
                 Toast.show("这首歌暂时拿不到播放地址")
                 return nil
@@ -274,10 +278,45 @@ final class Player {
 
     private func startPlaying() {
         activateSession()
-        av.play()
+        if let r = resumeAfterReload {
+            resumeAfterReload = nil
+            let target = CMTime(seconds: max(0, r.time), preferredTimescale: 600)
+            av.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self = self else { return }
+                    if r.active { self.av.play() }
+                    self.updateNowPlaying()
+                    self.postState()
+                }
+            }
+        } else {
+            av.play()
+        }
         consecutiveFailures = 0
         updateNowPlaying()
         postState()
+    }
+
+    /// 播放音质切换后，用新音质重新解析当前歌曲，保留进度与播放/暂停状态（本地歌曲不受影响）。
+    func reloadCurrentForQualityChange() {
+        guard let song = currentSong else { return }
+        guard Store.shared.localAudioPath(for: song) == nil else { return }
+        let wasActive = isActive
+        let pos = currentTime
+        token += 1
+        let myToken = token
+        retried = false
+        consecutiveFailures = 0
+        Task {
+            let item = await self.makeItem(for: song)
+            guard myToken == self.token else { return }
+            guard let item = item else {
+                self.postState()
+                return
+            }
+            self.resumeAfterReload = (pos, wasActive)
+            self.attach(item, for: song)
+        }
     }
 
     private func handleFailure() {
@@ -297,10 +336,14 @@ final class Player {
         retried = true
         token += 1
         let myToken = token
+        // 无损（FLAC 流）在个别网络/机型上会解析失败，自动退一档极高音质保住播放
+        let q = Store.shared.state.settings.quality
+        let fallbackLevel: String? = (q == "lossless" && Store.shared.localAudioPath(for: song) == nil) ? "exhigh" : nil
         Task {
-            let item = await self.makeItem(for: song)
+            let item = await self.makeItem(for: song, level: fallbackLevel)
             guard myToken == self.token else { return }
             if let item = item {
+                if fallbackLevel != nil { Toast.show("当前网络无法播放无损，已切到极高音质") }
                 self.attach(item, for: song)
             } else if self.queue.count > 1 {
                 Toast.show("播放失败，已跳到下一首")

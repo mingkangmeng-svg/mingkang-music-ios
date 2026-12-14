@@ -106,9 +106,30 @@ final class Store {
         if state.deviceId.isEmpty {
             state.deviceId = Store.randomHex(16)
         }
+        repairAudioExtensions()
         loadLocalIndex()
         refreshLocalStems()
         save()
+    }
+
+    /// 修复历史版本把无损 FLAC 等格式一律存成 .mp3 的文件：
+    /// 扩展名和真实文件头不符时改成正确扩展名（索引是按 stem 存的，改名不影响元数据）。
+    private func repairAudioExtensions() {
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: musicDir.path) else { return }
+        for n in names {
+            let ext = (n as NSString).pathExtension.lowercased()
+            guard AudioFormat.exts.contains(ext) else { continue }
+            let src = musicDir.appendingPathComponent(n)
+            guard let real = AudioFormat.sniff(path: src.path), real != ext else { continue }
+            let stem = (n as NSString).deletingPathExtension
+            let dst = musicDir.appendingPathComponent(stem + "." + real)
+            if fm.fileExists(atPath: dst.path) {
+                try? fm.removeItem(at: src)
+            } else {
+                try? fm.moveItem(at: src, to: dst)
+            }
+        }
     }
 
     static func randomHex(_ bytes: Int) -> String {

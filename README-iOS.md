@@ -4,7 +4,7 @@
 
 - 应用名：明康音乐
 - Bundle ID：`com.mingkang.music`
-- 版本：1.0.8 (108)
+- 版本：1.0.9 (109)
 - 最低系统：iOS 14.0
 - 工程文件：`MingkangMusic.xcodeproj`（用 Xcode 打开，已带共享 Scheme `MingkangMusic`）
 
@@ -166,3 +166,44 @@ MingkangMusic/
 | `Info.plist` / `Pages.swift` | 版本号 1.0.8 (108) |
 
 > 构建方式不变。`LiquidGlass` 用运行时反射调用系统类，无需改部署目标（仍为 iOS 14.0），也不依赖 Xcode 版本；在 iOS 26+ 真机上会自动启用系统玻璃，在模拟器/旧系统上走毛玻璃降级。
+
+
+## 9. 1.0.9 修复：设置项点不动、大音频播不了、歌词滑动打架
+
+### 音质 / 播放模式无法设置
+
+- **根因**：`SettingRowView` 只在创建时传入 `onClick` 才挂 `UITapGestureRecognizer`，而 `QualityViewController`、`PlayModeViewController` 里的行是先 `SettingRowView(...)` 创建、再 `row.onTap = ...` 赋值，结果整行没有任何手势，怎么点都没反应。
+- **修复**：`SettingRowView` 始终挂点击手势（`UIComponents.swift`）。
+- **顺带让音质真正生效**：
+  - `NeteaseAPI.songUrl` 之前不管选什么音质都传 `encodeType: "mp3"`，无损拿不到 FLAC 流；现在无损用 `encodeType: "flac"`，并且按 `lossless → exhigh → higher → standard` 逐级降级请求。
+  - 波点音源尊重音质设置：标准优先 128k，其余优先 320k。
+  - 切换播放音质后调用 `Player.reloadCurrentForQualityChange()`：当前歌曲立刻按新音质重新取流，保持进度与播放/暂停状态（本地歌曲跳过）。
+
+### 大音频 / 无损音频无法播放
+
+- **无损存成 .mp3**：下载接口无损返回 FLAC 流，旧代码固定写 `<stem>.mp3`，AVPlayer 本地按扩展名解析失败。现在按文件头魔数（`fLaC` / `ID3` / `ftyp` / `OggS` / `RIFF` / ADTS）识别真实格式并按正确扩展名保存；启动时 `Store.repairAudioExtensions()` 自动把历史上错名的文件改回正确扩展名。
+- **整首读进内存**：下载从 `HTTP.bytes`（整个文件 Data 读入内存、60 秒超时）改为 `HTTP.downloadFile`（`URLSession.downloadTask` 流式落盘、300 秒超时、断流重试一次），几十 MB 的无损不再容易超时/OOM。
+- **无损流播放兜底**：若当前音质为无损、远端 FLAC 流解析失败，`Player.handleFailure()` 自动退一档 `exhigh` 重试一次并提示，不再直接跳歌。
+
+### 歌词滑动有问题
+
+- **根因**：计时器每秒调 `syncLyric` → `scrollToLyric` 用 `setContentOffset(animated:)` 把歌词拉回当前行；用户手动滑动时会被立刻抢回、正在进行的自动滚动动画也会打断手指拖动。
+- **修复**：`PlayerViewController` 实现 `UIScrollViewDelegate`：
+  - `scrollViewWillBeginDragging` 时暂停自动跟随，并取消正在进行的滚动动画，手指立刻接管；
+  - 松手/惯性结束后 4 秒再平滑回到当前歌词行（`scrollViewDidEndDragging` / `scrollViewDidEndDecelerating` 调度）；
+  - 点击任意歌词跳转时立即恢复自动跟随；切歌/重新加载歌词/切到歌词页时重置状态；
+  - `lyricScroll.contentInsetAdjustmentBehavior = .never`，避免系统自动安全区叠加到手动 `contentInset` 上导致偏移错位。
+
+### 按文件
+
+| 文件 | 改动 |
+| --- | --- |
+| `UIComponents.swift` | `SettingRowView` 始终挂点击手势 |
+| `NeteaseAPI.swift` / `BodianAPI.swift` / `Services.swift` | 音质对应转码格式与逐级降级；波点音质偏好 |
+| `Player.swift` | 无损失败降级重试；切换音质保留进度重载 |
+| `HTTP.swift` | 新增 `downloadFile` 流式下载 |
+| `Models.swift` | 新增 `AudioFormat` 文件头识别 |
+| `Downloads.swift` | 流式下载 + 按真实格式命名 |
+| `Store.swift` | 启动时自动修复错扩展名音频 |
+| `PlayerViewController.swift` | 歌词手动滑动时暂停自动跟随、松手 4 秒后恢复 |
+| `Pages.swift` / `Info.plist` | 切换音质触发当前曲目重载；版本 1.0.9 (109) |

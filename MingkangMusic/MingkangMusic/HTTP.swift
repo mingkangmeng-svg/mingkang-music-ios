@@ -68,4 +68,52 @@ enum HTTP {
     static func postForm(url: String, headers: [String: String] = [:], body: Data) async throws -> (Data, HTTPURLResponse) {
         try await data(url: url, method: "POST", headers: headers, body: body, timeout: 20)
     }
+
+    /// 流式下载到指定文件，不把整首音频读进内存；适合无损 FLAC 这类几十 MB 的大文件。
+    static func downloadFile(url: String, headers: [String: String] = [:], to dest: URL,
+                             timeout: TimeInterval = 300) async throws -> HTTPURLResponse {
+        guard let u = URL(string: url) else { throw HTTPError("地址无效") }
+        var req = URLRequest(url: u, timeoutInterval: timeout)
+        req.httpMethod = "GET"
+        var h = headers
+        if h["User-Agent"] == nil { h["User-Agent"] = UA }
+        for (k, v) in h { req.setValue(v, forHTTPHeaderField: k) }
+        var lastErr: Error?
+        // 大文件偶发断流时重试一次
+        for attempt in 0..<2 {
+            do {
+                return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<HTTPURLResponse, Error>) in
+                    URLSession.shared.downloadTask(with: req) { tmp, resp, err in
+                        if let err = err {
+                            cont.resume(throwing: HTTPError(err.localizedDescription))
+                            return
+                        }
+                        guard let http = resp as? HTTPURLResponse, let tmp = tmp else {
+                            cont.resume(throwing: HTTPError("网络无响应"))
+                            return
+                        }
+                        if http.statusCode >= 400 {
+                            cont.resume(throwing: HTTPError("HTTP \(http.statusCode)"))
+                            return
+                        }
+                        do {
+                            let fm = FileManager.default
+                            try? fm.removeItem(at: dest)
+                            try fm.moveItem(at: tmp, to: dest)
+                            cont.resume(returning: http)
+                        } catch {
+                            cont.resume(throwing: error)
+                        }
+                    }.resume()
+                }
+            } catch {
+                lastErr = error
+                if attempt == 0 {
+                    try? await Task.sleep(nanoseconds: 600_000_000)
+                    continue
+                }
+            }
+        }
+        throw lastErr ?? HTTPError("下载失败")
+    }
 }

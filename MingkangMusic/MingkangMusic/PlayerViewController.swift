@@ -93,7 +93,7 @@ final class LyricLabel: TapLabel {
 
 // MARK: - now playing
 
-final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate {
+final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate, UIScrollViewDelegate {
     private let bgImageView = UIImageView()
     private let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
     private let shade = GradientView()
@@ -126,6 +126,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private var lastSec = -1
     private var lastDur: Double = -1
     private var lyricLoadToken = 0
+    /// 用户手动滑动歌词时暂停自动跟随，松手几秒后再平滑回到当前行
+    private var lyricAutoScrollPaused = false
+    private var lyricResumeWork: DispatchWorkItem?
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
     override var prefersStatusBarHidden: Bool { false }
@@ -192,6 +195,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             lyricStack.centerXAnchor.constraint(equalTo: lyricScroll.frameLayoutGuide.centerXAnchor),
             lyricStack.widthAnchor.constraint(equalTo: lyricScroll.frameLayoutGuide.widthAnchor, constant: -20),
         ])
+        lyricScroll.delegate = self
+        lyricScroll.contentInsetAdjustmentBehavior = .never
         lyricBlankTap = UITapGestureRecognizer(target: self, action: #selector(lyricBlankTapped))
         lyricBlankTap.delegate = self
         lyricScroll.addGestureRecognizer(lyricBlankTap)
@@ -449,6 +454,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private func loadLyrics(for song: Song) {
         lyricLoadToken += 1
         let token = lyricLoadToken
+        cancelLyricResume()
+        lyricAutoScrollPaused = false
         rebuildLyrics([])
         Task.detached { [weak self] in
             let text = await Services.lyricForPlayback(song)
@@ -495,6 +502,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
                 Player.shared.seek(to: Double(line.ms) / 1000.0)
                 Toast.show("已跳到 " + fmtTime(Double(line.ms) / 1000.0))
                 self?.lastSec = -1
+                self?.resumeLyricAutoScroll(animated: true)
             }
             lyricLabels.append(l)
             lyricStack.addArrangedSubview(l)
@@ -526,12 +534,64 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     }
 
     private func scrollToLyric(_ target: LyricLabel, animated: Bool) {
+        // 用户正在手动滑动（或刚松手在浏览别的段落）时不要抢滚动位置
+        if lyricAutoScrollPaused { return }
         view.layoutIfNeeded()
         let y = target.frame.midY - lyricScroll.bounds.height * 0.36
-        let maxY = max(-lyricScroll.contentInset.top, lyricScroll.contentSize.height - lyricScroll.bounds.height + lyricScroll.contentInset.bottom)
         let minY = -lyricScroll.contentInset.top
-        let clamped = min(max(minY, y), max(minY, maxY))
+        let maxY = max(minY, lyricScroll.contentSize.height - lyricScroll.bounds.height + lyricScroll.contentInset.bottom)
+        let clamped = min(max(minY, y), maxY)
+        let cur = lyricScroll.contentOffset.y
+        if abs(cur - clamped) < 0.5 && !animated { return }
         lyricScroll.setContentOffset(CGPoint(x: 0, y: clamped), animated: animated)
+    }
+
+    // MARK: lyric scroll hand-off
+
+    private func cancelLyricResume() {
+        lyricResumeWork?.cancel()
+        lyricResumeWork = nil
+    }
+
+    private func scheduleLyricResume() {
+        cancelLyricResume()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.lyricResumeWork = nil
+            self.lyricAutoScrollPaused = false
+            if let target = self.lyricLabels[safeIndex: self.lyricIndex] {
+                self.scrollToLyric(target, animated: true)
+            }
+        }
+        lyricResumeWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0, execute: work)
+    }
+
+    private func resumeLyricAutoScroll(animated: Bool) {
+        cancelLyricResume()
+        lyricAutoScrollPaused = false
+        if let target = lyricLabels[safeIndex: lyricIndex] {
+            scrollToLyric(target, animated: animated)
+        }
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        guard scrollView === lyricScroll else { return }
+        cancelLyricResume()
+        lyricAutoScrollPaused = true
+        // 掐掉正在进行的自动滚动动画，手指落下就能立刻接管
+        let y = lyricScroll.contentOffset.y
+        lyricScroll.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        guard scrollView === lyricScroll else { return }
+        if !decelerate { scheduleLyricResume() }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        guard scrollView === lyricScroll else { return }
+        scheduleLyricResume()
     }
 
     private func startTimer() {
@@ -579,6 +639,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             lyricPage.isHidden = showCover
         }
         UIView.animate(withDuration: 0.28) { self.dots.page = n }
+        if n == 1 { resumeLyricAutoScroll(animated: true) }
     }
 
     @objc private func coverTapped() { showPage(1) }

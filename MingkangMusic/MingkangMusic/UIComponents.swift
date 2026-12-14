@@ -369,10 +369,9 @@ final class SettingRowView: UIView {
             addSubview(pillLabel)
             refreshPill()
         }
-        if onClick != nil {
-            let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
-            addGestureRecognizer(tap)
-        }
+        // 始终挂手势：音质/播放模式页是先创建行、再给 onTap 赋值，只在 onClick != nil 时挂手势会导致整行点不动
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+        addGestureRecognizer(tap)
         self.onTap = onClick
     }
     required init?(coder: NSCoder) { fatalError("init(coder:)") }

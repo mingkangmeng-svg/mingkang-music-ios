@@ -114,13 +114,19 @@ enum NeteaseAPI {
     }
 
     static func songUrl(id: String, cookie: String, level: String) async -> String {
-        let payload: [String: Any] = ["ids": "[\(id)]", "level": level, "encodeType": "mp3"]
-        if let res = try? await Weapi.post("/weapi/song/enhance/player/url/v1", payload,
-                                            cookie: cookie.isEmpty ? nil : cookie) {
-            let data = res.json.arr("data")
-            if let first = data.first {
-                let u = first.str("url")
-                if !u.isEmpty { return u.replacingOccurrences(of: "http://", with: "https://") }
+        // level 与转码格式要匹配：无损必须让接口返回 flac，否则拿到的还是普通 mp3 或直接为空；
+        // 请求的音质没有权限/没有资源时逐级往下降，避免整首歌直接播不了
+        let levels = ["lossless", "exhigh", "higher", "standard"]
+        let start = levels.firstIndex(of: level) ?? 2
+        for lv in levels[start...] {
+            let payload: [String: Any] = ["ids": "[\(id)]", "level": lv, "encodeType": lv == "lossless" ? "flac" : "mp3"]
+            if let res = try? await Weapi.post("/weapi/song/enhance/player/url/v1", payload,
+                                                cookie: cookie.isEmpty ? nil : cookie) {
+                let data = res.json.arr("data")
+                if let first = data.first {
+                    let u = first.str("url")
+                    if !u.isEmpty { return u.replacingOccurrences(of: "http://", with: "https://") }
+                }
             }
         }
         return "https://music.163.com/song/media/outer/url?id=\(id).mp3"

@@ -210,7 +210,7 @@ final class SettingsViewController: BasePageViewController {
 
         let gap = mkSpacer(14)
         stack.addArrangedSubview(gap)
-        let note = mkLabel("明康音乐 iOS 版 1.0.8\n支持网易云与波点两个音源，下载时会把封面与歌词一起保存。",
+        let note = mkLabel("明康音乐 iOS 版 1.0.9\n支持网易云与波点两个音源，下载时会把封面与歌词一起保存。",
                            size: 12, color: .sub, lines: 0)
         stack.addArrangedSubview(note)
     }
@@ -236,9 +236,14 @@ final class QualityViewController: BasePageViewController {
             for (i, q) in all.enumerated() {
                 let row = SettingRowView(title: download ? q.downloadDesc : q.playDesc, tick: q.rawValue == selected)
                 row.onTap = { [weak self] in
+                    let oldPlay = store.state.settings.quality
                     if download { store.state.settings.downloadQuality = q.rawValue }
                     else { store.state.settings.quality = q.rawValue }
                     store.save()
+                    if !download && oldPlay != q.rawValue {
+                        // 正在播放的歌立刻按新音质重新取流，保留播放进度
+                        Player.shared.reloadCurrentForQualityChange()
+                    }
                     Toast.show((download ? "下载音质已设为 " : "播放音质已设为 ") + q.title)
                     self?.reload()
                 }

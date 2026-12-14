@@ -157,7 +157,7 @@ enum Services {
             if let twin = await neteaseTwin(for: song) {
                 return await NeteaseAPI.songUrl(id: twin.id, cookie: Store.shared.state.cookie, level: quality)
             }
-            return try await BodianAPI.audioUrl(song.id)
+            return try await BodianAPI.audioUrl(song.id, preferHigh: quality != "standard")
         }
         return await NeteaseAPI.songUrl(id: song.id, cookie: Store.shared.state.cookie, level: quality)
     }
