@@ -459,7 +459,7 @@ enum Services {
     }
 
     /// 绕过 song.pic 重新去接口要一次封面地址（旧缓存里封面地址失效/为空时兜底）。
-    private static func freshCoverUrl(for song: Song) async -> String {
+    static func freshCoverUrl(for song: Song) async -> String {
         if song.source == 1 {
             return (await neteaseTwin(for: song))?.pic ?? ""
         }

@@ -238,6 +238,10 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     private var neteaseFavSyncedAt = Date.distantPast
     private var songRows: [SongRowView] = []
     private var rowFillToken = 0
+    private weak var activeRowsStack: UIStackView?
+    private weak var activeHeaderLabel: UILabel?
+    private var activeRowsOptions = SongRowView.Options(showDownload: false, showFav: true)
+    private var activeRowsFavMenu = false
     private var edgePan: UIScreenEdgePanGestureRecognizer!
 
     // MARK: lifecycle
@@ -734,7 +738,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             if let cache = dailyCache, !cache.isEmpty {
                 renderSongList(cache, header: "每日推荐 · \(cache.count) 首",
                                options: SongRowView.Options(showDownload: false, showFav: true),
-                               dailyBanner: true)
+                               dailyBanner: true, animated: false)
                 loadDaily(silent: true)
             } else {
                 loadDaily()
@@ -756,7 +760,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             if let cache = dailyCache, !cache.isEmpty {
                 renderSongList(cache, header: "每日推荐 · \(cache.count) 首",
                                options: SongRowView.Options(showDownload: false, showFav: true),
-                               dailyBanner: true)
+                               dailyBanner: true, animated: false)
             } else {
                 loadDaily()
             }
@@ -821,7 +825,10 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     }
 
     private func clearContent() {
+        rowFillToken += 1
         songRows = []
+        activeRowsStack = nil
+        activeHeaderLabel = nil
         for v in contentStack.arrangedSubviews {
             contentStack.removeArrangedSubview(v)
             v.removeFromSuperview()
@@ -868,7 +875,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         return wrap
     }
 
-    private func listHeaderRow(_ text: String, dotsAction: (() -> Void)?) -> UIView {
+    private func listHeaderRow(_ text: String, dotsAction: (() -> Void)?) -> (view: UIView, label: UILabel) {
         let wrap = UIView()
         let l = mkLabel(text, size: 15, weight: .bold, color: .ink)
         l.translatesAutoresizingMaskIntoConstraints = false
@@ -899,7 +906,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             constraints.append(l.trailingAnchor.constraint(lessThanOrEqualTo: wrap.trailingAnchor, constant: -2))
         }
         NSLayoutConstraint.activate(constraints)
-        return wrap
+        return (wrap, l)
     }
 
     private func cardWrap(_ inner: UIView, height: CGFloat, radius: CGFloat = 18) -> UIView {
@@ -970,11 +977,17 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             await MainActor.run {
                 guard g == self.gen, self.curTab == .home, self.sub == nil else { return }
                 if silent {
-                    // 后台静默刷新：内容没变就不重建列表，保持滚动位置和流畅度
+                    // 后台静默刷新：内容没变直接跳过；有变化也原地刷新行，不重建整页、不播动画，保持滚动位置
                     if list.isEmpty { return }
-                    let oldKeys = self.dailyCache?.map { $0.key } ?? []
+                    let oldKeys = self.shown.map { $0.key }
                     let newKeys = list.map { $0.key }
-                    if oldKeys == newKeys { return }
+                    if oldKeys == newKeys { self.dailyCache = list; return }
+                    self.dailyCache = list
+                    if self.refreshSongListInPlace(list, header: "每日推荐 · \(list.count) 首") { return }
+                    self.renderSongList(list, header: "每日推荐 · \(list.count) 首",
+                                        options: SongRowView.Options(showDownload: false, showFav: true),
+                                        dailyBanner: true, animated: false)
+                    return
                 }
                 if list.isEmpty {
                     let locals = Store.shared.scanLocalSongs()
@@ -1002,7 +1015,8 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         let opts = SongRowView.Options(showDownload: false, showFav: true)
         let cached = store.state.hotCache
         if !cached.isEmpty {
-            renderSongList(cached, header: "热歌榜", options: opts)
+            // 命中缓存直接静态展示，不播放入场动画，避免进入页面时内容再跳一下
+            renderSongList(cached, header: "热歌榜", options: opts, animated: false)
         } else {
             showLoading("正在加载热歌榜…")
         }
@@ -1013,11 +1027,18 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
                 let bd = (try? await BodianAPI.recommend()) ?? []
                 let all = hot + bd
                 if all.isEmpty { throw HTTPError("加载失败") }
-                store.state.hotCache = all
-                store.save()
+                let oldCacheKeys = store.state.hotCache.map { $0.key }
+                if oldCacheKeys != all.map({ $0.key }) {
+                    store.state.hotCache = all
+                    store.save()
+                }
                 await MainActor.run {
                     guard g == self.gen, self.curTab == .home, self.sub == .hot else { return }
-                    self.renderSongList(all, header: "热歌榜", options: opts)
+                    // 内容已显示在屏幕上时原地刷新：相同内容直接跳过，有变化也只替换行，
+                    // 不重建整页、不播放入场动画，并保持当前滚动位置，避免“再跳一下”
+                    if !self.refreshSongListInPlace(all, header: "热歌榜") {
+                        self.renderSongList(all, header: "热歌榜", options: opts)
+                    }
                 }
             } catch {
                 await MainActor.run {
@@ -1372,10 +1393,13 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     // MARK: song list
 
     private func renderSongList(_ input: [Song], header: String, options: SongRowView.Options,
-                                dailyBanner: Bool = false, favMenu: Bool = false, filterable: Bool = false) {
+                                dailyBanner: Bool = false, favMenu: Bool = false, filterable: Bool = false,
+                                animated: Bool = true) {
         clearContent()
         let list = dedupeSongs(input)
         shown = list
+        activeRowsOptions = options
+        activeRowsFavMenu = favMenu
 
         if dailyBanner {
             let banner = HotBannerView(title: "热歌榜", sub: "点这里查看热歌榜")
@@ -1388,45 +1412,18 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         if favMenu {
             dotsAction = { [weak self] in self?.showFavMenu(list) }
         }
-        contentStack.addArrangedSubview(listHeaderRow(header, dotsAction: dotsAction))
+        let headerRow = listHeaderRow(header, dotsAction: dotsAction)
+        activeHeaderLabel = headerRow.label
+        contentStack.addArrangedSubview(headerRow.view)
 
         let rowsStack = UIStackView()
         rowsStack.axis = .vertical
         rowsStack.spacing = 8
         rowsStack.alignment = .fill
+        activeRowsStack = rowsStack
 
         func fillRows(_ rows: [Song]) {
-            rowFillToken += 1
-            let token = rowFillToken
-            songRows = []
-            ImageLoader.shared.suppressFade = false
-            for v in rowsStack.arrangedSubviews {
-                rowsStack.removeArrangedSubview(v)
-                v.removeFromSuperview()
-            }
-            if rows.isEmpty {
-                let l = mkLabel("没有找到歌曲", size: 14, color: .sub)
-                l.textAlignment = .center
-                l.heightAnchor.constraint(equalToConstant: 64).isActive = true
-                rowsStack.addArrangedSubview(l)
-                return
-            }
-            // 分批构建行：每批 8 行，先让首屏出现，其余在下一轮 runloop 补齐，
-            // 避免长列表一次性建卡造成掉帧 / 卡住滚动。
-            func addBatch(_ start: Int) {
-                guard token == self.rowFillToken, rowsStack.superview != nil else { return }
-                let end = min(start + 8, rows.count)
-                for i in start..<end {
-                    rowsStack.addArrangedSubview(self.makeSongCard(rows[i], queue: rows, index: i, options: options, favMenu: favMenu))
-                }
-                if end < rows.count {
-                    DispatchQueue.main.async { addBatch(end) }
-                } else {
-                    self.scrollView.layoutIfNeeded()
-                    self.loadVisibleCovers()
-                }
-            }
-            addBatch(0)
+            self.fillRows(rows, into: rowsStack, options: options, favMenu: favMenu)
         }
 
         if filterable && list.count > 10 {
@@ -1468,7 +1465,64 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
         contentStack.addArrangedSubview(rowsStack)
         fillRows(list)
-        animateContentIn()
+        if animated { animateContentIn() }
+    }
+
+    /// 分批把歌曲行填进指定 stack（每批 8 行，先让首屏出现，其余下一轮 runloop 补齐，避免长列表建卡掉帧）。
+    private func fillRows(_ rows: [Song], into rowsStack: UIStackView, options: SongRowView.Options, favMenu: Bool,
+                          completion: (() -> Void)? = nil) {
+        rowFillToken += 1
+        let token = rowFillToken
+        songRows = []
+        ImageLoader.shared.suppressFade = false
+        for v in rowsStack.arrangedSubviews {
+            rowsStack.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+        if rows.isEmpty {
+            let l = mkLabel("没有找到歌曲", size: 14, color: .sub)
+            l.textAlignment = .center
+            l.heightAnchor.constraint(equalToConstant: 64).isActive = true
+            rowsStack.addArrangedSubview(l)
+            completion?()
+            return
+        }
+        func addBatch(_ start: Int) {
+            guard token == self.rowFillToken, rowsStack.superview != nil else { return }
+            let end = min(start + 8, rows.count)
+            for i in start..<end {
+                rowsStack.addArrangedSubview(self.makeSongCard(rows[i], queue: rows, index: i, options: options, favMenu: favMenu))
+            }
+            if end < rows.count {
+                DispatchQueue.main.async { addBatch(end) }
+            } else {
+                self.scrollView.layoutIfNeeded()
+                self.loadVisibleCovers()
+                completion?()
+            }
+        }
+        addBatch(0)
+    }
+
+    /// 列表已在屏幕上时原地刷新：内容相同直接跳过；有变化只替换行内容，不重建整页、不播放入场动画，
+    /// 并在补行完成后恢复原滚动位置，避免网络数据返回时页面“再跳一下”。返回 false 表示当前没有可复用的列表。
+    @discardableResult
+    private func refreshSongListInPlace(_ input: [Song], header: String? = nil) -> Bool {
+        guard let rowsStack = activeRowsStack, rowsStack.superview != nil else { return false }
+        let list = dedupeSongs(input)
+        if let h = header, activeHeaderLabel?.text != h { activeHeaderLabel?.text = h }
+        let oldKeys = shown.map { $0.key }
+        let newKeys = list.map { $0.key }
+        if oldKeys == newKeys { return true }
+        shown = list
+        let offset = scrollView.contentOffset
+        fillRows(list, into: rowsStack, options: activeRowsOptions, favMenu: activeRowsFavMenu) { [weak self, weak rowsStack] in
+            guard let self = self, let rowsStack = rowsStack, self.activeRowsStack === rowsStack else { return }
+            let maxY = max(0, self.scrollView.contentSize.height - self.scrollView.bounds.height + self.scrollView.adjustedContentInset.bottom)
+            let y = min(max(offset.y, 0), maxY)
+            self.scrollView.setContentOffset(CGPoint(x: offset.x, y: y), animated: false)
+        }
+        return true
     }
 
     private func makeSongCard(_ song: Song, queue: [Song], index: Int, options: SongRowView.Options, favMenu: Bool) -> UIView {

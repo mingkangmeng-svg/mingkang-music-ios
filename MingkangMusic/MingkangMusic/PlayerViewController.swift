@@ -402,6 +402,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     private var lyricIndex = -1
     private var shownSongKey = ""
     private var page = 0
+    private var pageToken = 0
     private var lyricBlankTap: UITapGestureRecognizer!
     private lazy var progressTicker = FrameTicker { [weak self] in self?.tick() }
     private var lastTickTime: Double = -1
@@ -458,8 +459,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
 
         closeButton.onTap = { [weak self] in self?.close() }
         view.addSubview(closeButton)
-        // 其他播放控制按钮保留统一的弹簧按压反馈（返回按钮使用系统 Liquid Glass 自带的交互反馈）
-        [favButton, prevButton, playButton, nextButton].forEach { $0.addSpringPress(scale: 0.88) }
+        // 其他播放控制按钮保留统一的弹簧按压反馈（返回按钮使用系统 Liquid Glass 自带的交互反馈）；
+        // 中央播放键圆圈保持固定不动，只有内部图标做切换动画
+        [favButton, prevButton, nextButton].forEach { $0.addSpringPress(scale: 0.88) }
 
         pager.clipsToBounds = false
         view.addSubview(pager)
@@ -736,18 +738,15 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         // 中央圆形按钮内的图标切换只做缩放淡入淡出、不旋转，避免动画过程中出现斜角
         playIcon.setSymbol(symbol, pointSize: 26, weight: .bold, tint: .ink, animated: stateChanged,
                            rotate: false, fromScale: 0.78)
-        if stateChanged {
-            // 双圈涟漪：内圈快、外圈慢，叠加按钮阴影先鼓后落的脉冲，切换更细腻
-            pulsePlayRing()
-            pulsePlayRing(delay: 0.12, to: 1.30, startAlpha: 0.3, duration: 0.58)
-            animatePlayGlow(playing: playing)
-            Haptic.light()
-        } else if isFirst {
-            // 首次进入直接落位，避免一打开就播一段动画
+        // 中央白色圆圈保持静止：不做缩放、阴影脉冲或外圈涟漪，只让里面的黑色播放 / 暂停图标动
+        if isFirst {
             playButton.layer.removeAnimation(forKey: "glowOpacity")
             playButton.layer.removeAnimation(forKey: "glowRadius")
-            playButton.layer.shadowOpacity = playing ? 0.46 : 0.18
-            playButton.layer.shadowRadius = playing ? 22 : 12
+            playButton.layer.shadowOpacity = 0.32
+            playButton.layer.shadowRadius = 18
+        }
+        if stateChanged {
+            Haptic.light()
         }
         lastPlayingState = playing
         // 播放时封面弹起、暂停时收缩，用弹簧动画更有液态感
@@ -763,62 +762,6 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         }
         setCoverBreathing(playing)
         if let song = song { refreshFav(song) }
-    }
-
-    /// 播放 / 暂停状态切换时，主按钮外圈扩散柔光圆环（可延迟、可叠第二圈）
-    private func pulsePlayRing(delay: TimeInterval = 0, to scale: CGFloat = 1.46,
-                               startAlpha: CGFloat = 0.55, duration: TimeInterval = 0.64) {
-        let side = min(playButton.bounds.width, playButton.bounds.height)
-        guard side > 0 else { return }
-        let ring = UIView(frame: playButton.bounds)
-        ring.isUserInteractionEnabled = false
-        ring.backgroundColor = .clear
-        ring.layer.borderWidth = 1.5
-        ring.layer.borderColor = UIColor.white.withAlphaComponent(0.75).cgColor
-        ring.layer.cornerRadius = side / 2
-        ring.layer.cornerCurve = .circular
-        ring.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        ring.alpha = 0
-        ring.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
-        playButton.insertSubview(ring, at: 0)
-        let fire = { [weak ring] in
-            guard let ring = ring else { return }
-            ring.alpha = startAlpha
-            UIView.animate(withDuration: duration, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
-                ring.transform = CGAffineTransform(scaleX: scale, y: scale)
-                ring.alpha = 0
-            } completion: { _ in
-                ring.removeFromSuperview()
-            }
-        }
-        if delay > 0 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: fire)
-        } else {
-            fire()
-        }
-    }
-
-    /// 主按钮柔光随播放状态平滑变化（layer 的阴影不会跟着 UIView.animate 动，需要显式补动画）
-    private func animatePlayGlow(playing: Bool) {
-        let targetOpacity: Float = playing ? 0.46 : 0.18
-        let targetRadius: CGFloat = playing ? 22 : 12
-        let layer = playButton.layer
-        let opacity = CAKeyframeAnimation(keyPath: "shadowOpacity")
-        opacity.values = [layer.shadowOpacity, min(0.72, targetOpacity + 0.26), targetOpacity]
-        opacity.keyTimes = [0, 0.3, 1]
-        let radius = CAKeyframeAnimation(keyPath: "shadowRadius")
-        radius.values = [layer.shadowRadius, targetRadius + 12, targetRadius]
-        radius.keyTimes = [0, 0.3, 1]
-        for a in [opacity, radius] {
-            a.duration = 0.58
-            a.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        }
-        layer.removeAnimation(forKey: "glowOpacity")
-        layer.removeAnimation(forKey: "glowRadius")
-        layer.add(opacity, forKey: "glowOpacity")
-        layer.add(radius, forKey: "glowRadius")
-        layer.shadowOpacity = targetOpacity
-        layer.shadowRadius = targetRadius
     }
 
     /// 播放时封面缓慢呼吸起伏
@@ -1233,39 +1176,62 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
 
     private func showPage(_ n: Int, animated: Bool = true) {
         guard n != page else { return }
+        pageToken += 1
+        let token = pageToken
         let fromCover = page == 0
         page = n
         let showCover = n == 0
         let incoming = showCover ? coverPage : lyricPage
         let outgoing = showCover ? lyricPage : coverPage
+
+        // 快速连续切换时，从两页当前屏幕上的实际透明度接着过渡，避免旧动画的 completion 把当前页隐藏导致整页空白
+        let inStart: CGFloat = incoming.isHidden ? 0 : CGFloat(incoming.layer.presentation()?.opacity ?? Float(incoming.alpha))
+        let outStart: CGFloat = outgoing.isHidden ? 0 : CGFloat(outgoing.layer.presentation()?.opacity ?? Float(outgoing.alpha))
+        incoming.layer.removeAllAnimations()
+        outgoing.layer.removeAllAnimations()
+
         if !animated {
             incoming.isHidden = false
             incoming.alpha = 1
             incoming.transform = .identity
-            outgoing.isHidden = true
-            outgoing.alpha = 1
-            outgoing.transform = .identity
+            settlePages()
         } else {
             // 横向滑动切换：封面 → 歌词向左滑入，歌词 → 封面向右滑入，带一点视差
             let dir: CGFloat = fromCover ? -1 : 1
             let shift: CGFloat = min(72, max(36, pager.bounds.width * 0.16))
             incoming.isHidden = false
-            incoming.alpha = 0
+            incoming.alpha = inStart
             incoming.transform = CGAffineTransform(translationX: -dir * shift, y: 0)
+            outgoing.isHidden = false
+            outgoing.alpha = outStart
+            outgoing.transform = .identity
             UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0.55,
                            options: [.allowUserInteraction, .beginFromCurrentState]) {
                 incoming.alpha = 1
                 incoming.transform = .identity
                 outgoing.alpha = 0
                 outgoing.transform = CGAffineTransform(translationX: dir * shift, y: 0)
-            } completion: { _ in
-                outgoing.isHidden = true
-                outgoing.alpha = 1
-                outgoing.transform = .identity
+            } completion: { [weak self] _ in
+                guard let self = self, self.pageToken == token else { return }
+                self.settlePages()
             }
         }
         dots.page = n
         if n == 1 { resumeLyricAutoScroll(animated: true) }
+    }
+
+    /// 无动画地把当前页归位、另一页隐藏并复位变换，避免快速切换后两页同时透明或位置偏移。
+    private func settlePages() {
+        let current = page == 0 ? coverPage : lyricPage
+        let other = page == 0 ? lyricPage : coverPage
+        current.layer.removeAllAnimations()
+        current.isHidden = false
+        current.alpha = 1
+        current.transform = .identity
+        other.layer.removeAllAnimations()
+        other.isHidden = true
+        other.alpha = 1
+        other.transform = .identity
     }
 
     @objc private func coverTapped() { showPage(1) }

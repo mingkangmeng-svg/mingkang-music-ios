@@ -44,6 +44,7 @@ final class Player {
     private var urlCache: [String: (url: String, at: Date)] = [:]
     private var artworkKey = ""
     private var artworkImage: UIImage?
+    private var artworkTask: Task<Void, Never>?
     private var timeObs: Any?
     /// 多首歌的歌词内存缓存（最近播放过的歌切回来秒出）
     private var lyricCache: [String: [LyricLine]] = [:]
@@ -379,6 +380,7 @@ final class Player {
         }
         consecutiveFailures = 0
         updateNowPlaying()
+        ensureArtwork()
         postState()
         prefetchNext()
     }
@@ -622,6 +624,11 @@ final class Player {
         info[MPNowPlayingInfoPropertyIsLiveStream] = false
         info[MPNowPlayingInfoPropertyPlaybackRate] = playing ? 1.0 : 0.0
         info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
+        // 信息字典被重置过（例如被系统清空）时，把当前歌曲已经拿到的封面补回去
+        if info[MPMediaItemPropertyArtwork] == nil, let img = artworkImage,
+           artworkKey == song.key + "|" + song.pic {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+        }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState = playing ? .playing : .paused
     }
@@ -722,6 +729,7 @@ final class Player {
     /// 路由变化（接入 AirPlay 等）后重发歌名 / 歌手 / 封面 / 歌词行。
     private func republishMetadata() {
         guard let song = currentSong else { return }
+        ensureArtwork()
         av.currentItem?.externalMetadata = metadataItems(for: song, artwork: artworkImage)
         updateNowPlaying()
         let key = song.key
@@ -734,29 +742,79 @@ final class Player {
         }
     }
 
+    /// 锁屏 / 控制中心 / AirPlay 封面：
+    /// - 以前只拉 300px，被系统放大后发糊；现在拉 1024px（失败再退 600px），降采样解码后交给系统。
+    /// - 以前只试一次，失败后这首歌就再也不会重试，封面永远空白；现在每个地址重试一次，
+    ///   全部失败后还会重新向接口要一次最新封面地址，仍失败则下次开始播放 / 切换路由时自动再试。
     private func loadArtwork(for song: Song) {
         let key = song.key + "|" + song.pic
-        if artworkKey == key { return }
+        // 同一首歌：已有封面或正在加载就不重复；加载失败过（封面为空且没有任务）则允许重试
+        if artworkKey == key, artworkImage != nil || artworkTask != nil { return }
+        artworkTask?.cancel()
         artworkKey = key
         artworkImage = nil
-        Task {
-            var image: UIImage?
-            if let path = Store.shared.localArtPath(for: song) {
-                image = UIImage(contentsOfFile: path)
-            } else {
-                let url = Services.coverURLString(for: song, size: 300)
-                if !url.isEmpty,
-                   let data = try? await HTTP.bytes(url: url, headers: ["User-Agent": "Mozilla/5.0"], timeout: 10) {
-                    image = UIImage(data: data)
-                }
-            }
-            guard let img = image, self.artworkKey == key, self.currentSong?.key == song.key else { return }
+        let localPath = Store.shared.localArtPath(for: song)
+        artworkTask = Task { [weak self] in
+            let image = await Player.fetchArtwork(for: song, localPath: localPath)
+            guard let self = self, !Task.isCancelled,
+                  self.artworkKey == key, self.currentSong?.key == song.key else { return }
+            self.artworkTask = nil
+            guard let img = image else { return }
             self.artworkImage = img
             var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
             MPNowPlayingInfoCenter.default().nowPlayingInfo = info
             // 封面到了之后补进 AirPlay 元数据
             self.av.currentItem?.externalMetadata = self.metadataItems(for: song, artwork: img)
+        }
+    }
+
+    /// 封面还没拿到时补一次（开始播放 / 路由变化时调用，已有封面或正在加载则什么都不做）
+    private func ensureArtwork() {
+        guard artworkImage == nil, let song = currentSong else { return }
+        loadArtwork(for: song)
+    }
+
+    nonisolated private static func fetchArtwork(for song: Song, localPath: String?) async -> UIImage? {
+        func decode(_ data: Data) -> UIImage? {
+            guard data.count > 512 else { return nil }
+            return ImageLoader.downsample(data: data, maxPixel: 1024) ?? UIImage(data: data)
+        }
+        if let path = localPath,
+           let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe),
+           let img = decode(data) {
+            return img
+        }
+        var queue: [String] = []
+        func enqueue(_ raw: String) {
+            for size in [1024, 600] {
+                let u = Services.normalizeCoverURL(raw, size: size)
+                if !u.isEmpty && !queue.contains(u) { queue.append(u) }
+            }
+        }
+        enqueue(song.pic)
+        var refreshed = false
+        var idx = 0
+        while true {
+            if idx >= queue.count {
+                if refreshed { return nil }
+                refreshed = true
+                // 原地址全部失效：重新向接口要一次封面地址
+                var fresh = await Services.freshCoverUrl(for: song)
+                if fresh.isEmpty && song.source == 1 { fresh = await Services.coverUrl(for: song) }
+                enqueue(fresh)
+                if idx >= queue.count { return nil }
+            }
+            let url = queue[idx]
+            idx += 1
+            for attempt in 0..<2 {
+                if Task.isCancelled { return nil }
+                if let data = try? await HTTP.bytes(url: url, headers: ["User-Agent": "Mozilla/5.0"], timeout: 15),
+                   let img = decode(data) {
+                    return img
+                }
+                if attempt == 0 { try? await Task.sleep(nanoseconds: 800_000_000) }
+            }
         }
     }
 }
