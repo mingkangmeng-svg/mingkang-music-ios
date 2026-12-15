@@ -66,6 +66,43 @@ func symbolImage(_ name: String, pointSize: CGFloat, weight: UIImage.SymbolWeigh
     UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight))
 }
 
+/// 通用玻璃底板：iOS 26+ 用系统 Liquid Glass，低版本退回毛玻璃 + 半透明底 + 描边。
+final class GlassBackground: UIVisualEffectView {
+    init(interactive: Bool = false, tint: UIColor? = nil, dark: Bool = false) {
+        super.init(effect: nil)
+        if LiquidGlass.available, let eff = LiquidGlass.effect(interactive: interactive, tint: tint) {
+            effect = eff
+        } else {
+            effect = UIBlurEffect(style: dark ? .systemThinMaterialDark : .systemThinMaterialLight)
+            contentView.backgroundColor = dark ? UIColor(hex: 0x000000, alpha: 0.28) : UIColor(hex: 0xFFFFFF, alpha: 0.58)
+            layer.borderWidth = 0.8
+            layer.borderColor = (dark ? UIColor(hex: 0xFFFFFF, alpha: 0.14) : UIColor(hex: 0xFFFFFF, alpha: 0.8)).cgColor
+        }
+        clipsToBounds = true
+        layer.cornerCurve = .continuous
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:)") }
+}
+
+extension UIControl {
+    /// 按下缩小、松手弹簧回弹，给所有按钮统一的「液态」手感。
+    func addSpringPress(scale: CGFloat = 0.9) {
+        addAction(UIAction { [weak self] _ in
+            UIView.animate(withDuration: 0.16, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+                self?.transform = CGAffineTransform(scaleX: scale, y: scale)
+            }
+        }, for: .touchDown)
+        for e in [UIControl.Event.touchUpInside, .touchUpOutside, .touchCancel] {
+            addAction(UIAction { [weak self] _ in
+                UIView.animate(withDuration: 0.45, delay: 0, usingSpringWithDamping: 0.55, initialSpringVelocity: 0.8,
+                               options: [.allowUserInteraction]) {
+                    self?.transform = .identity
+                }
+            }, for: e)
+        }
+    }
+}
+
 /// A plain UIView that fires a closure when tapped.
 final class TapView: UIView {
     var onTap: (() -> Void)?
@@ -159,31 +196,41 @@ enum Toast {
     private static func render(_ msg: String) {
         guard let window = mkKeyWindow() else { return }
         window.viewWithTag(tag)?.removeFromSuperview()
+        let useGlass = LiquidGlass.available
         let l = UILabel()
-        l.tag = tag
         l.text = msg
-        l.font = .systemFont(ofSize: 12.5, weight: .regular)
-        l.textColor = .white
+        l.font = .systemFont(ofSize: 13, weight: .medium)
+        l.textColor = useGlass ? .ink : .white
         l.numberOfLines = 0
         l.textAlignment = .center
-        l.backgroundColor = UIColor(hex: 0x1C1C1E, alpha: 0.92)
-        l.layer.cornerRadius = 10
-        l.layer.masksToBounds = true
         let maxW = window.bounds.width * 0.8
-        let size = l.sizeThatFits(CGSize(width: maxW - 32, height: 200))
-        let w = min(maxW, size.width + 32)
-        let h = size.height + 18
+        let size = l.sizeThatFits(CGSize(width: maxW - 36, height: 200))
+        let w = min(maxW, size.width + 36)
+        let h = size.height + 20
         // 浮在「悬浮 Dock + 迷你播放器」上方，避免被挡住
-        // 安全区 + Dock 底距 4 + Dock 高 62 + 间距 10 + 播放器 62 + 留白 14
         let bottomGap = max(0, window.safeAreaInsets.bottom) + 4 + 62 + 10 + 62 + 14
-        l.frame = CGRect(x: (window.bounds.width - w) / 2,
-                         y: max(60, window.bounds.height - bottomGap - h),
-                         width: w, height: h)
-        l.alpha = 0
-        window.addSubview(l)
-        UIView.animate(withDuration: 0.2) { l.alpha = 1 }
+        let glass = GlassBackground(interactive: false, dark: true)
+        glass.tag = tag
+        glass.frame = CGRect(x: (window.bounds.width - w) / 2,
+                             y: max(60, window.bounds.height - bottomGap - h),
+                             width: w, height: h)
+        glass.layer.cornerRadius = h / 2
+        glass.isUserInteractionEnabled = false
+        l.frame = CGRect(x: 18, y: 10, width: w - 36, height: size.height)
+        glass.contentView.addSubview(l)
+        glass.alpha = 0
+        glass.transform = CGAffineTransform(scaleX: 0.88, y: 0.88).translatedBy(x: 0, y: 10)
+        window.addSubview(glass)
+        UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.6,
+                       options: [.allowUserInteraction]) {
+            glass.alpha = 1
+            glass.transform = .identity
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-            UIView.animate(withDuration: 0.2, animations: { l.alpha = 0 }, completion: { _ in l.removeFromSuperview() })
+            UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseIn], animations: {
+                glass.alpha = 0
+                glass.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+            }, completion: { _ in glass.removeFromSuperview() })
         }
     }
 }

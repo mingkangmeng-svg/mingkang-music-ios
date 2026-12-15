@@ -1,8 +1,8 @@
 import Foundation
 import UIKit
 import AVFoundation
-import MediaPlayer
 import AVKit
+import MediaPlayer
 
 /// 播放引擎：AVPlayer 队列播放 + 后台播放 + 锁屏/控制中心控制。
 ///
@@ -38,6 +38,10 @@ final class Player {
     private var token = 0
     /// 随机模式的播放历史，「上一首」回到真正听过的上一首
     private var history: [Int] = []
+    /// 已经决定好的下一首（随机模式也提前定下，预加载才能对上）
+    private var plannedNext: Int?
+    /// 预解析好的播放地址，切歌时直接用，省掉等接口的时间
+    private var urlCache: [String: (url: String, at: Date)] = [:]
     private var artworkKey = ""
     private var artworkImage: UIImage?
 
@@ -211,6 +215,7 @@ final class Player {
         guard !list.isEmpty else { return }
         queue = list
         history.removeAll()
+        plannedNext = nil
         index = max(0, min(startIndex, list.count - 1))
         retried = false; retryStage = 0
         consecutiveFailures = 0
@@ -244,7 +249,15 @@ final class Player {
             return AVPlayerItem(url: URL(fileURLWithPath: local))
         }
         do {
-            let urlString = try await Services.resolveUrl(for: song, level: level)
+            let lv = level ?? Store.shared.state.settings.quality
+            let ck = song.key + "|" + lv
+            let urlString: String
+            if let c = urlCache[ck], Date().timeIntervalSince(c.at) < 600 {
+                urlString = c.url
+                urlCache[ck] = nil   // 只用一次，失败重试时重新解析
+            } else {
+                urlString = try await Services.resolveUrl(for: song, level: level)
+            }
             guard !urlString.isEmpty, let url = URL(string: urlString) else {
                 Toast.show("这首歌暂时拿不到播放地址")
                 return nil
@@ -329,6 +342,7 @@ final class Player {
         consecutiveFailures = 0
         updateNowPlaying()
         postState()
+        prefetchNext()
     }
 
     /// 播放音质切换后，用新音质重新解析当前歌曲，保留进度与播放/暂停状态（本地歌曲不受影响）。
@@ -364,12 +378,13 @@ final class Player {
         }
         let isLocal = Store.shared.localAudioPath(for: song) != nil
         retryStage += 1
-        // 在线歌曲逐级降音质重试：无损文件大/流式解析失败（提示文件过大等）时，降到 mp3 基本都能播
+        // 在线播放失败（如「资源超出最大大小」这类系统流式加载错误）：
+        // 先把整首歌下载到本地再播，绕开 AVPlayer 的网络加载；仍不行再逐级降音质重试
         let ladder: [String] = {
             let q = Store.shared.state.settings.quality
             switch q {
-            case "lossless": return ["exhigh", "standard"]
-            case "exhigh": return ["higher", "standard"]
+            case "lossless": return ["lossless", "exhigh", "standard"]
+            case "exhigh": return ["exhigh", "higher", "standard"]
             default: return ["standard"]
             }
         }()
@@ -378,19 +393,48 @@ final class Player {
             token += 1
             let myToken = token
             let detail = av.currentItem?.error?.localizedDescription ?? ""
+            Toast.show(retryStage == 1
+                       ? "在线播放出错\(detail.isEmpty ? "" : "（\(detail)）")，正在缓存到本地再播放"
+                       : "这个音质仍播不了，降低音质重试")
             Task {
-                let item = await self.makeItem(for: song, level: level)
+                let item = await self.makeDownloadedItem(for: song, level: level)
                 guard myToken == self.token else { return }
                 if let item = item {
-                    Toast.show(detail.isEmpty ? "这个音质播不了，已自动降级重试" : "播放出错（\(detail)），已自动降级重试")
                     self.attach(item, for: song)
                 } else {
-                    self.skipAfterFailure()
+                    self.handleFailure()
                 }
             }
             return
         }
         skipAfterFailure()
+    }
+
+    /// 整首下载到临时目录再播放（流式落盘，不占内存），按真实文件头决定扩展名。
+    private func makeDownloadedItem(for song: Song, level: String) async -> AVPlayerItem? {
+        do {
+            let urlString = try await Services.resolveUrl(for: song, level: level)
+            guard !urlString.isEmpty else { return nil }
+            let fm = FileManager.default
+            let dir = fm.temporaryDirectory.appendingPathComponent("mkplay", isDirectory: true)
+            try? fm.removeItem(at: dir)   // 清掉上一首的临时文件
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let tmp = dir.appendingPathComponent(UUID().uuidString + ".part")
+            let resp = try await HTTP.downloadFile(url: urlString,
+                                                   headers: ["User-Agent": HTTP.UA, "Referer": "https://music.163.com/"],
+                                                   to: tmp, timeout: 300)
+            let size = ((try? fm.attributesOfItem(atPath: tmp.path))?[.size] as? NSNumber)?.intValue ?? 0
+            if size < 10240 { return nil }
+            let head = AudioFormat.head(path: tmp.path, length: 64)
+            let ext = AudioFormat.extensionFor(data: head,
+                                               contentType: resp.value(forHTTPHeaderField: "Content-Type") ?? "",
+                                               url: urlString)
+            let final = dir.appendingPathComponent(UUID().uuidString + "." + ext)
+            try fm.moveItem(at: tmp, to: final)
+            return AVPlayerItem(url: final)
+        } catch {
+            return nil
+        }
     }
 
     private func skipAfterFailure() {
@@ -437,13 +481,49 @@ final class Player {
         if mode == .shuffle && queue.count > 1 {
             history.append(index)
             if history.count > 100 { history.removeFirst() }
-            var n = index
-            while n == index { n = Int.random(in: 0..<queue.count) }
-            index = n
+            index = planNext() ?? index
         } else {
             index = (index + 1) % queue.count
         }
+        plannedNext = nil
         Task { await playCurrent() }
+    }
+
+    /// 下一首是哪首：顺序模式就是下一个，随机模式提前抽好并记住；单曲循环不需要。
+    private func planNext() -> Int? {
+        guard queue.count > 1 else { return nil }
+        let mode = PlayMode(rawValue: Store.shared.state.settings.mode) ?? .order
+        switch mode {
+        case .one: return nil
+        case .shuffle:
+            if let p = plannedNext, p < queue.count, p != index { return p }
+            var n = index
+            while n == index { n = Int.random(in: 0..<queue.count) }
+            plannedNext = n
+            return n
+        default:
+            return (index + 1) % queue.count
+        }
+    }
+
+    /// 当前歌曲开始播放后，提前解析下一首的地址并预热连接，切歌几乎没有等待。
+    private func prefetchNext() {
+        guard let n = planNext(), n < queue.count else { return }
+        let song = queue[n]
+        if Store.shared.localAudioPath(for: song) != nil { return }
+        let ck = song.key + "|" + Store.shared.state.settings.quality
+        if let c = urlCache[ck], Date().timeIntervalSince(c.at) < 600 { return }
+        Task {
+            guard let u = try? await Services.resolveUrl(for: song, level: nil), !u.isEmpty else { return }
+            if self.urlCache.count > 8 { self.urlCache.removeAll() }
+            self.urlCache[ck] = (u, Date())
+            guard let url = URL(string: u) else { return }
+            var r = URLRequest(url: url, timeoutInterval: 10)
+            r.setValue("bytes=0-65535", forHTTPHeaderField: "Range")
+            r.setValue(HTTP.UA, forHTTPHeaderField: "User-Agent")
+            r.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
+            HTTP.session.dataTask(with: r).resume()   // 预热 TLS 与 CDN
+        }
     }
 
     func prev() {

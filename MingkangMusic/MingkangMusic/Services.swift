@@ -1,4 +1,5 @@
 import UIKit
+import ImageIO
 
 // MARK: - Image loading
 

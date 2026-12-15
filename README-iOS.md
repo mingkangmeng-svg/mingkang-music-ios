@@ -8,6 +8,21 @@
 - 最低系统：iOS 14.0
 - 工程文件：`MingkangMusic.xcodeproj`（用 Xcode 打开，已带共享 Scheme `MingkangMusic`）
 
+## 0.4 「资源超出最大大小」
+
+- 在线播放失败后，先把整首歌流式下载到临时目录再用本地文件播放（绕开 AVPlayer 的网络加载）；仍失败再按 无损 → 极高 → 标准 逐级降音质，最后才跳歌。
+
+## 0.3 流畅度与编译修复
+
+- 编译修复：`AVPlayerItem.externalMetadata` 声明在 AVKit 里，`Player.swift` 补 `import AVKit`；`Services.swift` 补 `import ImageIO`。
+- 切歌预加载：当前歌开始播放后，提前解析下一首地址（随机模式也提前抽好）并预热连接，切歌几乎没有等待。
+
+## 0.2 界面与动画
+
+- 迷你播放器、Toast 改为玻璃材质：iOS 26+ 自动使用系统 Liquid Glass，低版本退回毛玻璃；Dock 原本就已适配。
+- 新增通用 `GlassBackground` 和 `addSpringPress`，按钮按下缩小、松手弹簧回弹；播放页封面伸缩改为弹簧动画。
+- 迷你播放器播放/暂停图标和换歌标题加了交叉淡入；卡片圆角改为连续曲线。
+
 ## 0.1 1.0.11 追加修复
 
 - 个别歌曲提示「文件过大」等而播不了：播放失败后按 无损 → 极高 → 标准 逐级降音质自动重试，仍失败再跳下一首。

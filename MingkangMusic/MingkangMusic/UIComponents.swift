@@ -33,9 +33,10 @@ final class CardStack: UIStackView {
         axis = .vertical
         spacing = 0
         backgroundColor = .card
-        layer.cornerRadius = 18
-        layer.borderWidth = 1
-        layer.borderColor = UIColor(hex: 0x000000, alpha: 0.08).cgColor
+        layer.cornerRadius = 20
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 0.5
+        layer.borderColor = UIColor(hex: 0x000000, alpha: 0.06).cgColor
         layer.masksToBounds = true
     }
     required init(coder: NSCoder) { fatalError("init(coder:)") }
@@ -444,25 +445,32 @@ final class MiniPlayerView: UIView {
     private let playButton = UIButton(type: .custom)
     private let nextButton = UIButton(type: .custom)
     private let tapArea = TapView()
+    private let glass = GlassBackground(interactive: false)
+    private var lastPlaying: Bool?
+    private var lastKey = ""
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = UIColor(hex: 0xFAFAFC)
-        layer.cornerRadius = 20
-        layer.borderWidth = 1
-        layer.borderColor = UIColor.line.cgColor
+        // 玻璃底板：iOS 26+ 系统 Liquid Glass；低版本毛玻璃降级
+        backgroundColor = .clear
+        layer.cornerRadius = 24
+        layer.cornerCurve = .continuous
         layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.10
-        layer.shadowRadius = 9
-        layer.shadowOffset = CGSize(width: 0, height: 6)
+        layer.shadowOpacity = LiquidGlass.available ? 0.14 : 0.10
+        layer.shadowRadius = 14
+        layer.shadowOffset = CGSize(width: 0, height: 8)
         layer.masksToBounds = false
+        glass.layer.cornerRadius = 24
+        glass.isUserInteractionEnabled = false
+        addSubview(glass)
 
         tapArea.onTap = { [weak self] in self?.onOpen?() }
         addSubview(tapArea)
 
         cover.contentMode = .scaleAspectFill
         cover.clipsToBounds = true
-        cover.layer.cornerRadius = 8
+        cover.layer.cornerRadius = 12
+        cover.layer.cornerCurve = .continuous
         cover.backgroundColor = .line
         cover.isUserInteractionEnabled = false
         addSubview(cover)
@@ -489,6 +497,8 @@ final class MiniPlayerView: UIView {
         nextButton.setImage(symbolImage("forward.end.fill", pointSize: 22, weight: .bold), for: .normal)
         nextButton.addAction(UIAction { [weak self] _ in self?.onNext?() }, for: .touchUpInside)
         addSubview(nextButton)
+        playButton.addSpringPress(scale: 0.86)
+        nextButton.addSpringPress(scale: 0.86)
 
         refresh()
     }
@@ -498,6 +508,7 @@ final class MiniPlayerView: UIView {
         super.layoutSubviews()
         let w = bounds.width, h = bounds.height
         layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
+        glass.frame = bounds
         cover.frame = CGRect(x: 8, y: (h - 46) / 2, width: 46, height: 46)
         let nextW: CGFloat = 44
         let playW: CGFloat = 48
@@ -518,13 +529,27 @@ final class MiniPlayerView: UIView {
             playButton.setImage(symbolImage("play.circle.fill", pointSize: 36, weight: .bold), for: .normal)
             return
         }
+        // 换歌时标题轻微淡入，不生硬跳变
+        if lastKey != song.key {
+            lastKey = song.key
+            if lastPlaying != nil {
+                UIView.transition(with: self, duration: 0.25, options: [.transitionCrossDissolve, .allowUserInteraction],
+                                  animations: { self.titleLabel.text = song.name })
+            }
+        }
         if titleLabel.text != song.name { titleLabel.text = song.name }
         let artist = song.artist.isEmpty ? "未知歌手" : song.artist
         if artistLabel.text != artist { artistLabel.text = artist }
         Services.loadCover(for: song, into: cover, size: 120)
         let playing = Player.shared.isActive
-        playButton.setImage(symbolImage(playing ? "pause.circle.fill" : "play.circle.fill",
-                                        pointSize: 36, weight: .bold), for: .normal)
+        let img = symbolImage(playing ? "pause.circle.fill" : "play.circle.fill", pointSize: 36, weight: .bold)
+        if let last = lastPlaying, last != playing {
+            UIView.transition(with: playButton, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction],
+                              animations: { self.playButton.setImage(img, for: .normal) })
+        } else {
+            playButton.setImage(img, for: .normal)
+        }
+        lastPlaying = playing
     }
 }
 

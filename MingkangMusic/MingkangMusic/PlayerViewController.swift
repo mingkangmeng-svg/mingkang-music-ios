@@ -233,6 +233,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         closeButton.setImage(symbolImage("chevron.down", pointSize: 17, weight: .semibold), for: .normal)
         closeButton.addAction(UIAction { [weak self] _ in self?.close() }, for: .touchUpInside)
         view.addSubview(closeButton)
+        // 播放页所有按钮统一弹簧按压反馈
+        [closeButton, favButton, prevButton, playButton, nextButton].forEach { $0.addSpringPress(scale: 0.88) }
 
         pager.clipsToBounds = false
         view.addSubview(pager)
@@ -467,7 +469,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         let playing = Player.shared.isActive
         let img = playing ? symbolImage("pause.fill", pointSize: 26, weight: .bold) : symbolImage("play.fill", pointSize: 26, weight: .bold)
         playButton.setImage(img, for: .normal)
-        UIView.animate(withDuration: 0.32) {
+        // 播放时封面弹起、暂停时收缩，用弹簧动画更有液态感
+        UIView.animate(withDuration: 0.55, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.5,
+                       options: [.allowUserInteraction, .beginFromCurrentState]) {
             self.coverImage.transform = playing ? .identity : CGAffineTransform(scaleX: 0.86, y: 0.86)
         }
         if let song = song { refreshFav(song) }
