@@ -250,7 +250,6 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
     private let playingBars = PlayingBarsView()
     private let nameLabel = UILabel()
     private let subLabel = UILabel()
-    private let vipLabel = InsetLabel()
     private let dlButton = UIButton(type: .custom)
     private let dlSpinner = UIActivityIndicatorView(style: .medium)
     private let favButton = UIButton(type: .custom)
@@ -285,19 +284,6 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
         nameLabel.textColor = .ink
         nameLabel.lineBreakMode = .byTruncatingTail
         addSubview(nameLabel)
-
-        if song.fee == 1 {
-            vipLabel.text = "VIP"
-            vipLabel.font = .systemFont(ofSize: 10, weight: .bold)
-            // VIP 徽标跟随黑白配色：墨黑底白字
-            vipLabel.textColor = .white
-            vipLabel.backgroundColor = .ink
-            vipLabel.layer.cornerRadius = 6
-            vipLabel.layer.borderWidth = 0
-            vipLabel.layer.masksToBounds = true
-            vipLabel.insets = UIEdgeInsets(top: 1, left: 5, bottom: 1, right: 5)
-            addSubview(vipLabel)
-        }
 
         subLabel.text = song.subtitle
         subLabel.font = .systemFont(ofSize: 12, weight: .regular)
@@ -391,17 +377,7 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
         }
         let colX: CGFloat = 78
         let colW = max(0, rx - 4 - colX)
-        var nameW = colW
-        if song.fee == 1 {
-            let measured = min(colW, ceil((song.name as NSString).size(withAttributes: [.font: nameLabel.font!]).width))
-            nameLabel.frame = CGRect(x: colX, y: 13, width: measured, height: 21)
-            let vs = vipLabel.intrinsicContentSize
-            vipLabel.frame = CGRect(x: colX + measured + 6, y: 15, width: vs.width, height: vs.height)
-            nameW = colW
-            _ = nameW
-        } else {
-            nameLabel.frame = CGRect(x: colX, y: 13, width: colW, height: 21)
-        }
+        nameLabel.frame = CGRect(x: colX, y: 13, width: colW, height: 21)
         subLabel.frame = CGRect(x: colX, y: 36, width: colW, height: 16)
     }
 
@@ -998,8 +974,9 @@ final class TabBarView: UIView, UIGestureRecognizerDelegate {
     private let glassContainer = UIVisualEffectView(effect: LiquidGlass.container(spacing: 8))
     private let glassView = UIVisualEffectView(effect: LiquidGlass.effect(interactive: true))
     private let indicator = UIView()
-    // 选中镜片：纯系统玻璃，不叠加任何染色
-    private let lensGlass = UIVisualEffectView(effect: LiquidGlass.effect(interactive: false))
+    // 选中镜片：系统玻璃 + 偏灰染色，像参考图那样浮在 Dock 上
+    private let lensGlass = UIVisualEffectView(effect: LiquidGlass.effect(
+        interactive: false, tint: UIColor(white: 0.52, alpha: 0.28)))
     private var pan: UIPanGestureRecognizer!
     private var dragging = false
     private let feedback = UISelectionFeedbackGenerator()
@@ -1028,12 +1005,14 @@ final class TabBarView: UIView, UIGestureRecognizerDelegate {
         layer.shadowRadius = 16
         layer.shadowOffset = CGSize(width: 0, height: 8)
 
-        // 选中镜片：纯系统玻璃，不做任何染色
+        // 选中镜片：偏灰染色的玻璃，带一圈白色高光描边和柔和浮起阴影
         indicator.isUserInteractionEnabled = false
         indicator.backgroundColor = .clear
         indicator.layer.cornerCurve = .continuous
+        indicator.layer.borderWidth = 1
+        indicator.layer.borderColor = UIColor.white.withAlphaComponent(0.7).cgColor
         indicator.layer.shadowColor = UIColor.black.cgColor
-        indicator.layer.shadowOpacity = 0.14
+        indicator.layer.shadowOpacity = 0.16
         indicator.layer.shadowRadius = 10
         indicator.layer.shadowOffset = CGSize(width: 0, height: 4)
         indicator.layer.masksToBounds = false

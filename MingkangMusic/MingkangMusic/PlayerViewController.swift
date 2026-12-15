@@ -15,7 +15,7 @@ final class DotsView: UIView {
     private let d0 = UIView()
     private let d1 = UIView()
     private let dotSize: CGFloat = 6
-    private let gap: CGFloat = 20
+    private let gap: CGFloat = 14
 
     override init(frame: CGRect) {
         super.init(frame: frame)
