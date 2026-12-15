@@ -225,7 +225,7 @@ class TapLabel: UILabel {
     @objc private func handleTap() { onTap?() }
 }
 
-final class ClosureButton: UIButton {
+class ClosureButton: UIButton {
     var onTap: (() -> Void)?
     override init(frame: CGRect) {
         super.init(frame: frame)
