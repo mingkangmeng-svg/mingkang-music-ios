@@ -423,6 +423,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     private var lyricLabels: [LyricLabel] = []
     private var lyricIndex = -1
     private var shownSongKey = ""
+    /// 退到后台 / 锁屏期间跳过了封面与模糊背景刷新，回到前台时强制重新加载当前歌曲
+    private var needsReloadWhenActive = false
     private var page = 0
     private var pageToken = 0
     private var lyricBlankTap: UITapGestureRecognizer!
@@ -769,6 +771,16 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     }
 
     func refreshFromPlayer() {
+        // 锁屏 / 后台状态下不做封面解码、背景模糊、歌词解析与界面动画：
+        // 切歌时把 CPU / GPU 让给系统，避免和系统锁屏封面 / 模糊背景过渡抢资源导致卡顿。
+        // 回到前台后 SceneDelegate 会重发 .playerState，这里再统一补齐画面。
+        guard UIApplication.shared.applicationState == .active,
+              let host = viewIfLoaded, host.window != nil else { return }
+        if needsReloadWhenActive {
+            needsReloadWhenActive = false
+            shownSongKey = ""
+            lastPlayingState = nil
+        }
         let song = Player.shared.currentSong
         let key = song?.key ?? ""
         if key != shownSongKey {
@@ -850,11 +862,19 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         applyAmbient(UIColor(white: 0.92, alpha: 1), strength: 0.6)
         Services.loadCover(for: song, into: coverImage, size: 1024) { [weak self] ok in
             guard let self = self, ok, self.shownSongKey == song.key else { return }
+            guard UIApplication.shared.applicationState == .active, self.viewIfLoaded?.window != nil else {
+                self.needsReloadWhenActive = true
+                return
+            }
             self.updateAmbient(for: self.coverImage.image)
         }
         let songKey = song.key
         Services.loadCover(for: song, into: bgSource, size: 300) { [weak self] ok in
             guard let self = self, self.shownSongKey == songKey else { return }
+            guard UIApplication.shared.applicationState == .active, self.viewIfLoaded?.window != nil else {
+                self.needsReloadWhenActive = true
+                return
+            }
             self.applyBackdrop(ok ? self.bgSource.image : nil)
         }
         refreshFav(song)
@@ -894,6 +914,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             }
             DispatchQueue.main.async {
                 guard let self = self, self.shownSongKey == key else { return }
+                guard UIApplication.shared.applicationState == .active, self.viewIfLoaded?.window != nil else {
+                    self.needsReloadWhenActive = true
+                    return
+                }
                 UIView.transition(with: self.bgImageView, duration: 0.5,
                                   options: [.transitionCrossDissolve, .allowUserInteraction]) {
                     self.bgImageView.image = output
@@ -911,6 +935,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             let color = mkAverageColor(of: image)
             DispatchQueue.main.async { [weak self] in
                 guard let self = self, self.shownSongKey == key, let color = color else { return }
+                guard UIApplication.shared.applicationState == .active, self.viewIfLoaded?.window != nil else {
+                    self.needsReloadWhenActive = true
+                    return
+                }
                 self.applyAmbient(color)
             }
         }

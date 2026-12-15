@@ -433,6 +433,8 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func refreshPlayingState() {
+        // 锁屏 / 后台时不驱动隐藏列表里的播放动画，回到前台由 .playerState 统一刷新
+        guard UIApplication.shared.applicationState == .active else { return }
         guard let cur = Player.shared.currentSong else {
             playingBars.isHidden = true
             playingBars.setAnimating(false)

@@ -53,9 +53,49 @@ private enum ArtworkMemoryCache {
     final class Entry {
         let image: UIImage
         let jpeg: Data?
+        private let lock = NSLock()
+        private var resizedCache: [Int: UIImage] = [:]
+
         init(image: UIImage, jpeg: Data?) {
             self.image = image
             self.jpeg = jpeg
+        }
+
+        /// 按系统请求的尺寸返回缩放后的图：锁屏 / 控制中心在小尺寸展示时不必反复缩放整张 1024 大图，
+        /// 也减少系统为模糊背景准备的大位图内存带宽；同一尺寸结果缓存复用，闭包可能在后台线程被调用。
+        func image(forRequestedSize size: CGSize) -> UIImage {
+            let sourceSide = max(image.size.width, image.size.height)
+            let requested = max(size.width, size.height)
+            guard requested > 0, sourceSide > 0 else { return image }
+            let target = Int(min(sourceSide, max(64, ceil(requested * 3))))
+            if target >= Int(sourceSide) { return image }
+            lock.lock()
+            if let hit = resizedCache[target] {
+                lock.unlock()
+                return hit
+            }
+            lock.unlock()
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1
+            fmt.opaque = true
+            fmt.preferredRange = .standard
+            let out = UIGraphicsImageRenderer(size: CGSize(width: target, height: target), format: fmt).image { _ in
+                image.draw(in: CGRect(x: 0, y: 0, width: target, height: target))
+            }
+            lock.lock()
+            if resizedCache.count > 8 { resizedCache.removeAll() }
+            resizedCache[target] = out
+            lock.unlock()
+            return out
+        }
+
+        /// 系统在锁屏 / 控制中心 / AirPlay 请求封面时按需取合适尺寸，而不是每次都返回同一张 1024 大图。
+        func makeArtwork() -> MPMediaItemArtwork {
+            let fallback = image
+            return MPMediaItemArtwork(boundsSize: fallback.size) { [weak self] requested in
+                guard let self = self else { return fallback }
+                return self.image(forRequestedSize: requested)
+            }
         }
     }
     static let shared: NSCache<NSString, Entry> = {
@@ -115,6 +155,10 @@ final class Player {
     /// 当前播放歌曲的歌词，用来把「正在唱的那一句」同步到锁屏 / AirPlay / 车机
     private var nowLyricLines: [LyricLine] = []
     private var nowLyricText = ""
+    /// 切歌后封面刚换上的过渡窗口（秒级时间戳）：这段时间内不把歌词行写进锁屏元数据，
+    /// 否则系统正在生成新封面的模糊背景时又被整份 nowPlayingInfo（连带封面）刷新打断，背景过渡会卡顿。
+    private var artworkLockUntil: TimeInterval = 0
+    private var lyricPublishDeferred = false
 
     private init() {
         av.volume = Float(max(0, min(1, Store.shared.state.settings.volume)))
@@ -360,6 +404,7 @@ final class Player {
     private func prepareNowPlaying(for song: Song) {
         nowLyricLines = []
         nowLyricText = ""
+        lyricPublishDeferred = false
         if artworkKey != song.key + "|" + song.pic {
             artworkTask?.cancel()
             artworkTask = nil
@@ -367,9 +412,10 @@ final class Player {
             if let hit = ArtworkMemoryCache.shared.object(forKey: artworkKey as NSString) {
                 artworkImage = hit.image
                 artworkJPEG = hit.jpeg
-                let art = MPMediaItemArtwork(boundsSize: hit.image.size) { _ in hit.image }
-                nowPlayingArtwork = art
+                nowPlayingArtwork = hit.makeArtwork()
                 nowPlayingArtworkKey = artworkKey
+                // 新封面马上要交给系统做锁屏模糊背景，接下来约 1 秒内推迟歌词行刷新
+                artworkLockUntil = ProcessInfo.processInfo.systemUptime + 1.0
             } else {
                 artworkImage = nil
                 artworkJPEG = nil
@@ -491,7 +537,7 @@ final class Player {
                 Task { @MainActor in
                     guard let self = self else { return }
                     if r.active { self.av.play() }
-                    self.updateNowPlaying()
+                    self.updateNowPlaying(forceElapsed: true)
                     self.postState()
                 }
             }
@@ -683,31 +729,41 @@ final class Player {
     private func prefetchNext() {
         guard let n = planNext(), n < queue.count else { return }
         let song = queue[n]
-        // 提前把下一首封面缓存在内存（已是锁定尺寸的 sRGB 图），切歌时锁屏封面与模糊背景可立即替换
-        if ArtworkMemoryCache.shared.object(forKey: (song.key + "|" + song.pic) as NSString) == nil {
-            let localArt = Store.shared.localArtPath(for: song)
-            Task.detached(priority: .utility) {
-                _ = await Player.fetchArtwork(for: song, localPath: localArt)
+        let ownerKey = currentSong?.key ?? ""
+        // 锁屏切歌时系统正在生成新封面的模糊背景：后台的封面下载解码与接口预解析推迟 1.2 秒再启动，
+        // 避免和系统过渡动画抢 CPU / GPU；前台不受影响，照常立即预取。
+        let deferForBackground = UIApplication.shared.applicationState != .active
+        Task { [weak self] in
+            if deferForBackground {
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
             }
-        }
-        if Store.shared.localAudioPath(for: song) != nil { return }
-        // 波点歌曲固定走标准音质，预取 key 必须和 makeItem 一致，否则音质不是标准时预取白做
-        let lv = song.source == 1 ? "standard" : Store.shared.state.settings.quality
-        let ck = song.key + "|" + lv
-        if let c = urlCache[ck], Date().timeIntervalSince(c.at) < 600 { return }
-        Task {
-            guard let u = try? await Services.resolveUrl(for: song, level: lv), !u.isEmpty, !Task.isCancelled else { return }
-            // 超过 8 条时只淘汰最旧的一条，不整个清空
-            if self.urlCache[ck] == nil, self.urlCache.count >= 8,
-               let oldest = self.urlCache.min(by: { $0.value.at < $1.value.at })?.key {
-                self.urlCache.removeValue(forKey: oldest)
+            guard let self = self, !Task.isCancelled, self.currentSong?.key == ownerKey else { return }
+            // 提前把下一首封面缓存在内存（已是锁定尺寸的 sRGB 图），切歌时锁屏封面与模糊背景可立即替换
+            if ArtworkMemoryCache.shared.object(forKey: (song.key + "|" + song.pic) as NSString) == nil {
+                let localArt = Store.shared.localArtPath(for: song)
+                Task.detached(priority: .utility) {
+                    _ = await Player.fetchArtwork(for: song, localPath: localArt)
+                }
             }
-            self.urlCache[ck] = (u, Date())
-            guard let url = URL(string: u) else { return }
-            var r = URLRequest(url: url, timeoutInterval: 10)
-            r.setValue("bytes=0-65535", forHTTPHeaderField: "Range")
-            for (k, v) in HTTP.audioHeaders(for: u) { r.setValue(v, forHTTPHeaderField: k) }
-            HTTP.audioSession.dataTask(with: r).resume()   // 预热 TLS 与 CDN
+            if Store.shared.localAudioPath(for: song) != nil { return }
+            // 波点歌曲固定走标准音质，预取 key 必须和 makeItem 一致，否则音质不是标准时预取白做
+            let lv = song.source == 1 ? "standard" : Store.shared.state.settings.quality
+            let ck = song.key + "|" + lv
+            if let c = self.urlCache[ck], Date().timeIntervalSince(c.at) < 600 { return }
+            Task {
+                guard let u = try? await Services.resolveUrl(for: song, level: lv), !u.isEmpty, !Task.isCancelled else { return }
+                // 超过 8 条时只淘汰最旧的一条，不整个清空
+                if self.urlCache[ck] == nil, self.urlCache.count >= 8,
+                   let oldest = self.urlCache.min(by: { $0.value.at < $1.value.at })?.key {
+                    self.urlCache.removeValue(forKey: oldest)
+                }
+                self.urlCache[ck] = (u, Date())
+                guard let url = URL(string: u) else { return }
+                var r = URLRequest(url: url, timeoutInterval: 10)
+                r.setValue("bytes=0-65535", forHTTPHeaderField: "Range")
+                for (k, v) in HTTP.audioHeaders(for: u) { r.setValue(v, forHTTPHeaderField: k) }
+                HTTP.audioSession.dataTask(with: r).resume()   // 预热 TLS 与 CDN
+            }
         }
     }
 
@@ -738,13 +794,14 @@ final class Player {
         av.seek(to: CMTime(seconds: target, preferredTimescale: 600),
                 toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
             guard let self = self else { return }
-            Task { @MainActor in self.updateNowPlaying() }
+            Task { @MainActor in self.updateNowPlaying(forceElapsed: true) }
         }
     }
 
     // MARK: - 锁屏信息
 
-    private func updateNowPlaying(durationOverride: Double? = nil, elapsedOverride: Double? = nil) {
+    private func updateNowPlaying(durationOverride: Double? = nil, elapsedOverride: Double? = nil,
+                                  forceElapsed: Bool = false) {
         guard let song = currentSong else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             return
@@ -758,10 +815,23 @@ final class Player {
         else if !song.album.isEmpty { info[MPMediaItemPropertyAlbumTitle] = song.album }
         else { info[MPMediaItemPropertyAlbumTitle] = nil }
         info[MPNowPlayingInfoPropertyExternalContentIdentifier] = song.key
+        // 缓冲中（isActive）也算播放：否则锁屏的播放 / 暂停图标会在缓冲时来回跳
+        let active = isActive
+        let newRate: Double = active ? 1.0 : 0.0
+        let oldRate: Double? = (info[MPNowPlayingInfoPropertyPlaybackRate] as? NSNumber)?.doubleValue
+            ?? (info[MPNowPlayingInfoPropertyPlaybackRate] as? Double)
+        let rateChanged = oldRate == nil || abs((oldRate ?? 0) - newRate) > 0.0001
         let d = durationOverride ?? duration
         if d > 0 {
             info[MPMediaItemPropertyPlaybackDuration] = d
-            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsedOverride ?? currentTime
+            if let e = elapsedOverride {
+                info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = e
+            } else if forceElapsed || rateChanged {
+                info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
+            }
+            // 其余刷新（缓冲状态、歌词行、路由重发等）沿用上一次写入的 elapsed：
+            // 系统会按 playbackRate 自行推进进度，不必每次都重写不断变化的当前时间。
+            // 否则每次刷新整份 nowPlayingInfo（连带封面）都会让锁屏重新处理封面 / 模糊背景，切歌时叠加多次刷新就会卡顿。
         } else {
             // 时长未知时不要留着上一首的时长 / 进度，锁屏进度条会错
             info[MPMediaItemPropertyPlaybackDuration] = nil
@@ -769,9 +839,7 @@ final class Player {
         }
         info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
         info[MPNowPlayingInfoPropertyIsLiveStream] = false
-        // 缓冲中（isActive）也算播放：否则锁屏的播放 / 暂停图标会在缓冲时来回跳
-        let active = isActive
-        info[MPNowPlayingInfoPropertyPlaybackRate] = active ? 1.0 : 0.0
+        info[MPNowPlayingInfoPropertyPlaybackRate] = newRate
         info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
         // 复用同一个 MPMediaItemArtwork 实例：对象没变时系统不会重新解析 / 重新生成锁屏模糊背景
         let artKey = song.key + "|" + song.pic
@@ -785,13 +853,18 @@ final class Player {
                 info[MPMediaItemPropertyArtwork] = art
             }
         }
+        let targetState: MPNowPlayingPlaybackState = active ? .playing : .paused
         // 内容完全一致时不重复写入，减少系统侧无谓的锁屏 / 控制中心刷新
         if let cur = MPNowPlayingInfoCenter.default().nowPlayingInfo, (cur as NSDictionary).isEqual(to: info) {
-            MPNowPlayingInfoCenter.default().playbackState = active ? .playing : .paused
+            if MPNowPlayingInfoCenter.default().playbackState != targetState {
+                MPNowPlayingInfoCenter.default().playbackState = targetState
+            }
             return
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-        MPNowPlayingInfoCenter.default().playbackState = active ? .playing : .paused
+        if MPNowPlayingInfoCenter.default().playbackState != targetState {
+            MPNowPlayingInfoCenter.default().playbackState = targetState
+        }
     }
 
     // MARK: - 歌词（播放页与锁屏 / AirPlay 共用同一份）
@@ -882,8 +955,15 @@ final class Player {
         // 锁屏 / AirPlay 同样只显示原词，跳过同时间戳的翻译行
         while idx > 0 && nowLyricLines[idx].isTranslation { idx -= 1 }
         let text = idx >= 0 ? nowLyricLines[idx].text : ""
-        if !force && text == nowLyricText { return }
-        nowLyricText = text
+        if text != nowLyricText {
+            nowLyricText = text
+            lyricPublishDeferred = true
+        }
+        guard lyricPublishDeferred else { return }
+        // 切歌后封面刚一变化，等锁屏完成封面 / 模糊背景过渡再写歌词行：
+        // 这期间每写一次 nowPlayingInfo 都会连带重新提交封面，容易把刚起头的模糊背景过渡打断。
+        if ProcessInfo.processInfo.systemUptime < artworkLockUntil { return }
+        lyricPublishDeferred = false
         updateNowPlaying()
     }
 
@@ -923,7 +1003,7 @@ final class Player {
         // 内存缓存命中（下一首已提前预取 / 刚播过）：同步替换，锁屏封面与模糊背景只重建一次
         if let hit = ArtworkMemoryCache.shared.object(forKey: key as NSString) {
             artworkTask = nil
-            applyArtwork(hit.image, jpeg: hit.jpeg, for: song, key: key)
+            applyArtwork(hit, for: song, key: key)
             return
         }
         artworkImage = nil
@@ -936,27 +1016,27 @@ final class Player {
             guard let self = self, !Task.isCancelled,
                   self.artworkKey == key, self.currentSong?.key == song.key else { return }
             self.artworkTask = nil
-            guard let (img, jpeg) = result else { return }
-            self.applyArtwork(img, jpeg: jpeg, for: song, key: key)
+            guard let entry = result else { return }
+            self.applyArtwork(entry, for: song, key: key)
         }
     }
 
     /// 把新封面一次性写进锁屏信息与 AirPlay 元数据（替换旧封面，不再先清空再设置，避免模糊背景重建两次）。
-    private func applyArtwork(_ img: UIImage, jpeg: Data?, for song: Song, key: String) {
+    private func applyArtwork(_ entry: ArtworkMemoryCache.Entry, for song: Song, key: String) {
         guard artworkKey == key else { return }
-        artworkImage = img
-        artworkJPEG = jpeg
-        let art = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
-        nowPlayingArtwork = art
+        artworkImage = entry.image
+        artworkJPEG = entry.jpeg
+        nowPlayingArtwork = entry.makeArtwork()
         nowPlayingArtworkKey = key
+        // 新封面刚提交，锁屏正在生成新的模糊背景；约 1 秒内推迟歌词行刷新，避免打断背景过渡
+        artworkLockUntil = ProcessInfo.processInfo.systemUptime + 1.0
         if currentSong?.key == song.key {
-            var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-            info[MPMediaItemPropertyArtwork] = art
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+            // 走统一入口：内容一致时不重复写入，rate / 时长 / 进度沿用当前值，只替换封面对象
+            updateNowPlaying()
         }
         // 封面到了之后补进 AirPlay 元数据；只写到确实是这首歌的播放项（切歌解析期间当前项可能还是上一首）
         if attachedSongKey == song.key {
-            av.currentItem?.externalMetadata = metadataItems(for: song, artwork: img)
+            av.currentItem?.externalMetadata = metadataItems(for: song, artwork: entry.image)
         }
     }
 
@@ -983,17 +1063,17 @@ final class Player {
         }
     }
 
-    nonisolated private static func fetchArtwork(for song: Song, localPath: String?) async -> (UIImage, Data?)? {
+    nonisolated private static func fetchArtwork(for song: Song, localPath: String?) async -> ArtworkMemoryCache.Entry? {
         let cacheKey = (song.key + "|" + song.pic) as NSString
         if let hit = ArtworkMemoryCache.shared.object(forKey: cacheKey) {
-            return (hit.image, hit.jpeg)
+            return hit
         }
-        func store(_ img: UIImage) -> (UIImage, Data?)? {
+        func store(_ img: UIImage) -> ArtworkMemoryCache.Entry? {
             let jpeg = img.jpegData(compressionQuality: 0.85)
+            let entry = ArtworkMemoryCache.Entry(image: img, jpeg: jpeg)
             let cost = Int(img.size.width * img.size.height * 4) + (jpeg?.count ?? 0)
-            ArtworkMemoryCache.shared.setObject(ArtworkMemoryCache.Entry(image: img, jpeg: jpeg),
-                                                forKey: cacheKey, cost: cost)
-            return (img, jpeg)
+            ArtworkMemoryCache.shared.setObject(entry, forKey: cacheKey, cost: cost)
+            return entry
         }
         func decode(_ data: Data) -> UIImage? {
             guard data.count > 512 else { return nil }

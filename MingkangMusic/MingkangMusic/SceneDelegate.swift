@@ -17,6 +17,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidBecomeActive(_ scene: UIScene) {
         // 自动清理 15 天以上没有播放过的歌曲缓存，已下载歌曲不受影响
         CacheManager.shared.autoCleanExpiredIfNeeded(playingPath: Player.shared.currentLocalPlaybackPath)
+        // 后台 / 锁屏期间暂停了播放页背景模糊与迷你播放器刷新，回到前台统一补齐
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .playerState, object: nil)
+        }
     }
 
     func sceneDidEnterBackground(_ scene: UIScene) {

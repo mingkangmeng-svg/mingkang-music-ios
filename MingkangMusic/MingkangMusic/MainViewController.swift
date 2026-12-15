@@ -829,6 +829,8 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             Task { @MainActor [weak self] in self?.playerStateChanged() }
             return
         }
+        // 锁屏 / 后台时不刷新隐藏的迷你播放器（含封面加载与动画），避免和系统锁屏过渡抢资源
+        guard UIApplication.shared.applicationState == .active else { return }
         miniPlayer.refresh()
     }
 
