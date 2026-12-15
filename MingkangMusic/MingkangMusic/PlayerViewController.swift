@@ -393,7 +393,6 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     private let bgImageView = UIImageView()
     /// 背景压暗层（原来是实时 UIVisualEffectView 模糊，配合背景缓动会每帧重新模糊，改成预模糊 + 纯色压暗）
     private let blurView = UIView()
-    private let bgSource = UIImageView()
     private let ambient = GradientView()
     private let shade = GradientView()
     private let closeButton = GlassIconButton(symbol: "chevron.down", pointSize: 17, weight: .semibold,
@@ -860,22 +859,17 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         artistLabel.text = song.artist.isEmpty ? "未知歌手" : song.artist
         // 先回到默认灰白光，等封面算完明暗再平滑过渡过去
         applyAmbient(UIColor(white: 0.92, alpha: 1), strength: 0.6)
+        // 背景模糊图直接复用播放页这张封面，不再另外发一次 300px 请求：
+        // 以前同一张封面要下两次（1024 给封面、300 给背景），现在是同一次请求。
         Services.loadCover(for: song, into: coverImage, size: 1024) { [weak self] ok in
-            guard let self = self, ok, self.shownSongKey == song.key else { return }
+            guard let self = self, self.shownSongKey == song.key else { return }
             guard UIApplication.shared.applicationState == .active, self.viewIfLoaded?.window != nil else {
                 self.needsReloadWhenActive = true
                 return
             }
-            self.updateAmbient(for: self.coverImage.image)
-        }
-        let songKey = song.key
-        Services.loadCover(for: song, into: bgSource, size: 300) { [weak self] ok in
-            guard let self = self, self.shownSongKey == songKey else { return }
-            guard UIApplication.shared.applicationState == .active, self.viewIfLoaded?.window != nil else {
-                self.needsReloadWhenActive = true
-                return
-            }
-            self.applyBackdrop(ok ? self.bgSource.image : nil)
+            guard ok, let image = self.coverImage.image else { return }
+            self.updateAmbient(for: image)
+            self.applyBackdrop(image)
         }
         refreshFav(song)
         loadLyrics(for: song)
@@ -965,7 +959,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     private func refreshFav(_ song: Song) {
         let on = Store.shared.isFav(song)
         favButton.setImage(symbolImage(on ? "heart.fill" : "heart", pointSize: 23, weight: .semibold), for: .normal)
-        favButton.tintColor = on ? .white : UIColor(white: 1, alpha: 0.55)
+        favButton.tintColor = on ? .favOn : UIColor(white: 1, alpha: 0.55)
     }
 
     private func toggleFav() {

@@ -41,6 +41,11 @@ final class ImageLoader {
     private let session: URLSession
     /// 只在主线程增删，网络完成后也切回主线程统一收尾。
     private var inFlight: [String: InFlight] = [:]
+    /// 原始字节请求的去重表：同一地址同一时刻只发一个请求。
+    /// 播放页封面与锁屏 / AirPlay 封面常在同一刻要同一张图，不去重就会并发下两次。
+    /// 调用方可能在任意线程（封面抓取是 nonisolated 的），所以用锁保护。
+    private var rawInFlight: [String: Task<Data?, Never>] = [:]
+    private let rawLock = NSLock()
     /// 列表快速滚动时关闭封面淡入，避免大量 UIView.transition 叠加掉帧
     var suppressFade = false
 
@@ -200,6 +205,35 @@ final class ImageLoader {
     @discardableResult
     func prefetch(_ urlString: String, maxPixel: CGFloat = 240) -> Ticket? {
         subscribe(urlString, maxPixel: maxPixel, priority: URLSessionTask.lowPriority) { _ in }
+    }
+
+    /// 原始字节下载，与图片视图共用同一个会话和磁盘缓存（mkimages）。
+    /// 锁屏 / AirPlay 的封面与播放页封面因此只下一次：播放页已经下过的 1024 封面，
+    /// 这里直接从磁盘缓存命中，不再走一遍网络。
+    /// 同一地址并发调用只发一个请求（播放页与锁屏往往在同一刻要同一张图）。
+    func data(for urlString: String) async -> Data? {
+        rawLock.lock()
+        if let running = rawInFlight[urlString] {
+            rawLock.unlock()
+            return await running.value
+        }
+        let task = Task { [session] () -> Data? in
+            guard let url = URL(string: urlString) else { return nil }
+            var req = URLRequest(url: url)
+            req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+            guard let (data, resp) = try? await session.data(for: req),
+                  let http = resp as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  data.count > 512 else { return nil }
+            return data
+        }
+        rawInFlight[urlString] = task
+        rawLock.unlock()
+        let result = await task.value
+        rawLock.lock()
+        if rawInFlight[urlString] === task { rawInFlight[urlString] = nil }
+        rawLock.unlock()
+        return result
     }
 
     /// 新封面出现时做一下淡入，减少列表 / 播放页换图时的突兀感。

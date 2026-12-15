@@ -312,7 +312,7 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
         if options.showFav {
             favButton.titleLabel?.font = .systemFont(ofSize: 20)
             favButton.setTitle(Store.shared.isFav(song) ? "♥" : "♡", for: .normal)
-            favButton.setTitleColor(Store.shared.isFav(song) ? .accent : .faint, for: .normal)
+            favButton.setTitleColor(Store.shared.isFav(song) ? .favOn : .faint, for: .normal)
             favButton.addAction(UIAction { [weak self] _ in self?.onFav?() }, for: .touchUpInside)
             addSubview(favButton)
         }
@@ -486,7 +486,7 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
     func refreshFav(animated: Bool = true) {
         let on = Store.shared.isFav(song)
         favButton.setTitle(on ? "♥" : "♡", for: .normal)
-        favButton.setTitleColor(on ? .accent : .faint, for: .normal)
+        favButton.setTitleColor(on ? .favOn : .faint, for: .normal)
         guard animated else { return }
         let a = CAKeyframeAnimation(keyPath: "transform.scale")
         a.values = on ? [1, 1.38, 0.88, 1.1, 1] : [1, 0.82, 1.06, 1]

@@ -26,6 +26,8 @@ extension UIColor {
     static let indigo = UIColor(hex: 0x48484A)
     static let amber = UIColor(hex: 0x8E8E93)
     static let darkBase = UIColor(hex: 0x121212)
+    /// 已收藏的爱心：系统红。未收藏仍是灰色线框空心（列表 .faint / 播放页半透明白）
+    static let favOn = UIColor(hex: 0xFF3B30)
 }
 
 /// 统一触感反馈，避免各处重复创建 generator。

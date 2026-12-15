@@ -52,13 +52,31 @@ enum AudioSessionSetup {
 private enum ArtworkMemoryCache {
     final class Entry: @unchecked Sendable {
         let image: UIImage
-        let jpeg: Data?
         private let lock = NSLock()
         private var resizedCache: [Int: UIImage] = [:]
+        private var jpegCache: Data?
 
-        init(image: UIImage, jpeg: Data?) {
+        init(image: UIImage) {
             self.image = image
-            self.jpeg = jpeg
+        }
+
+        /// 已经编码好的 JPEG（不触发编码）：主线程只读这个，不会卡在 1024 大图编码上
+        var jpegIfReady: Data? {
+            lock.lock()
+            defer { lock.unlock() }
+            return jpegCache
+        }
+
+        /// 第一次用到时才编码并缓存（编码 1024 大图要几十毫秒，调用方应放在后台线程）
+        var jpeg: Data? {
+            lock.lock()
+            if let hit = jpegCache { lock.unlock(); return hit }
+            lock.unlock()
+            let encoded = image.jpegData(compressionQuality: 0.85)
+            lock.lock()
+            jpegCache = encoded
+            lock.unlock()
+            return encoded
         }
 
         /// 按系统请求的尺寸返回缩放后的图：锁屏 / 控制中心在小尺寸展示时不必反复缩放整张 1024 大图，
@@ -158,6 +176,7 @@ final class Player {
     private var failObs: NSObjectProtocol?
     private var interruptionObs: NSObjectProtocol?
     private var routeObs: NSObjectProtocol?
+    private var favoritesObs: NSObjectProtocol?
 
     private var retried = false
     /// 播放失败后的降级阶段：0 原音质 → 1 极高 → 2 标准 → 3 放弃跳歌
@@ -179,8 +198,9 @@ final class Player {
     private var artworkTask: Task<Void, Never>?
     /// 播放地址解析 / 失败兜底下载任务：切歌时取消，未下完的无损 FLAC 不会继续占流量
     private var playTask: Task<Void, Never>?
-    /// 封面的 JPEG 数据只在下载完成时编码一次（后台线程），AirPlay 元数据反复刷新时直接复用，不在主线程重复编码
-    private var artworkJPEG: Data?
+    /// 当前封面的缓存条目：AirPlay 元数据要的 JPEG 由它按需编码并缓存，
+    /// 主线程不再同步编码 1024 大图（那会明显卡住切歌与路由切换）
+    private var artworkEntry: ArtworkMemoryCache.Entry?
     /// 交给系统的 MPMediaItemArtwork 实例按封面复用，避免每次刷新 nowPlayingInfo 都新建对象触发系统重新处理封面
     private var nowPlayingArtwork: MPMediaItemArtwork?
     private var nowPlayingArtworkKey = ""
@@ -198,8 +218,9 @@ final class Player {
     private var artworkLockUntil: TimeInterval = 0
     private var lyricPublishDeferred = false
     /// 是否允许向系统提交 Now Playing 信息（锁屏 / 控制中心 / 灵动岛来源）。
-    /// 前台不提交：否则系统一检测到 nowPlayingInfo 就会在灵动岛常驻媒体卡片；
-    /// 只有退到后台 / 锁屏后才发布，回到前台立即清掉，做到“退出应用后才出现”。
+    /// 退到后台 / 锁屏才完整发布；前台保留 App 的 Now Playing 身份但不再刷新内容：
+    /// 之前前台一律清空（nowPlayingInfo = nil + playbackState = .stopped），
+    /// 系统就认不出「谁是当前正在播放的 App」，点灵动岛只展开、不激活 App。
     private var publishNowPlaying = false
     /// 上一次真正写进 MPNowPlayingInfoCenter 的字典。
     /// 不再每次从系统读回来当基底：系统会复制 / 规范化其中的对象（尤其 MPMediaItemArtwork），
@@ -225,7 +246,7 @@ final class Player {
         }
     }
 
-    /// 真正决定要不要发布：后台 / 锁屏，或者接着 AirPlay / 车机
+    /// 真正决定要不要发布完整信息：后台 / 锁屏，或者接着 AirPlay / 车机
     private var shouldPublishNowPlaying: Bool {
         publishNowPlaying || hasExternalDisplayRoute
     }
@@ -349,16 +370,21 @@ final class Player {
                 }
                 // 路由变化可能发生在 sceneDidBecomeActive 之后，所以这里要按「当前路由」重新决定：
                 // 接着 AirPlay / 车机 → 必须立刻把歌名 / 封面 / 歌词发过去（接收端读的是 nowPlayingInfo，
-                // 之前这里一律清空，AirPlay 端就长期停在「未知音频」）；
-                // 没有外部显示设备且 App 在前台 → 收回系统媒体卡片，灵动岛不常驻。
+                // 之前这里一律清空，AirPlay 端就长期停在「未知音频」）。
+                // 没有外部显示设备 → 只保留身份、不清空：清空会让系统认不出当前播放的 App，
+                // 点灵动岛 / 锁屏标题就无法把 App 激活回来。
                 if self.shouldPublishNowPlaying {
                     // republishMetadata 内部会 force 写入；这里的 0.6 秒去重保留，
                     // 避免路由变化连发多条通知时反复重设元数据
                     self.republishMetadata()
-                } else {
-                    self.clearNowPlaying()
                 }
             }
+        }
+
+        // App 内点 ♡ 收藏 / 取消收藏后，锁屏 / 控制中心 / 灵动岛上的收藏按钮要跟着变
+        favoritesObs = NotificationCenter.default.addObserver(forName: .favoritesChanged,
+                                                              object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.syncLikeCommandState() }
         }
     }
 
@@ -422,11 +448,56 @@ final class Player {
             Task { @MainActor in self.seek(to: position) }
             return .success
         }
+        // 收藏按钮：锁屏 / 控制中心 / 灵动岛展开后的那排按钮里会出现一颗心。
+        // isActive 决定它是「空心」还是「已收藏高亮」，切歌和收藏变化时都要同步一次。
+        let like = cc.likeCommand
+        like.localizedTitle = "收藏"
+        like.localizedShortTitle = "收藏"
+        like.addTarget { [weak self] _ in
+            guard let self = self, self.currentSong != nil else { return .commandFailed }
+            Task { @MainActor in self.toggleFavoriteFromRemote() }
+            return .success
+        }
         // 显式打开锁屏 / 控制中心 / 车机用到的命令，拖动锁屏进度条才会生效
         let commands: [MPRemoteCommand] = [cc.playCommand, cc.pauseCommand, cc.togglePlayPauseCommand,
                                            cc.nextTrackCommand, cc.previousTrackCommand,
-                                           cc.changePlaybackPositionCommand]
+                                           cc.changePlaybackPositionCommand, like]
         commands.forEach { $0.isEnabled = true }
+        // 没接的命令明确关掉：系统才知道展开的卡片里不该出现「不喜欢 / 书签」这些按钮
+        cc.dislikeCommand.isEnabled = false
+        cc.bookmarkCommand.isEnabled = false
+        cc.ratingCommand.isEnabled = false
+        syncLikeCommandState()
+        // 明确声明接收远程控制事件：这是成为「Now Playing App」的资格条件之一，
+        // 点击灵动岛 / 锁屏标题能否激活 App 也依赖这个身份。
+        UIApplication.shared.beginReceivingRemoteControlEvents()
+    }
+
+    /// 把当前歌曲的收藏状态同步给系统的收藏按钮（空心 / 高亮）。
+    /// 没有在播放时不改，避免系统把上一首的高亮状态留在卡片上。
+    private func syncLikeCommandState() {
+        let like = MPRemoteCommandCenter.shared().likeCommand
+        guard let song = currentSong else {
+            if like.isActive { like.isActive = false }
+            return
+        }
+        let on = Store.shared.isFav(song)
+        if like.isActive != on { like.isActive = on }
+    }
+
+    /// 用户在锁屏 / 控制中心 / 灵动岛点了收藏：与 App 内点 ♡ 完全等价。
+    private func toggleFavoriteFromRemote() {
+        guard let song = currentSong else { return }
+        let on = !Store.shared.isFav(song)
+        Store.shared.setFavorite(song, on: on)
+        // setFavorite 会发 .favoritesChanged，App 内列表与播放页的 ♥ 跟着刷新；
+        // 这里再同步一次系统按钮状态（iOS 17.1+ 才有切换动画）。
+        syncLikeCommandState()
+        postState()
+        if song.source == 0 && Store.shared.neteaseLoggedIn {
+            let cookie = Store.shared.state.cookie
+            Task { _ = try? await NeteaseAPI.likeSong(id: song.id, like: on, cookie: cookie) }
+        }
     }
 
     private func postState() {
@@ -491,14 +562,14 @@ final class Player {
             artworkKey = song.key + "|" + song.pic
             if let hit = ArtworkMemoryCache.shared.object(forKey: artworkKey) {
                 artworkImage = hit.image
-                artworkJPEG = hit.jpeg
+                artworkEntry = hit
                 nowPlayingArtwork = hit.makeArtwork()
                 nowPlayingArtworkKey = artworkKey
                 // 新封面马上要交给系统做锁屏模糊背景，接下来约 0.4 秒内推迟歌词行刷新
                 artworkLockUntil = ProcessInfo.processInfo.systemUptime + 0.4
             } else {
                 artworkImage = nil
-                artworkJPEG = nil
+                artworkEntry = nil
                 nowPlayingArtwork = nil
                 nowPlayingArtworkKey = ""
             }
@@ -507,6 +578,8 @@ final class Player {
         let metaDuration = song.duration > 0 ? Double(song.duration) / 1000.0 : 0
         // force：切歌必须立刻把新歌名 / 歌手推给锁屏与 AirPlay 接收端
         updateNowPlaying(durationOverride: metaDuration, elapsedOverride: 0, force: true)
+        // 换歌后系统收藏按钮的高亮状态要跟着换成新歌的收藏状态
+        syncLikeCommandState()
         loadArtwork(for: song)
         // 歌词在换歌的第一时间就开始拉：以前要等 attach()（播放地址解析完，无损还要整首下载完）
         // 才开始请求，锁屏歌词因此经常晚几秒甚至几十秒才出现。
@@ -562,7 +635,7 @@ final class Player {
 
     /// AirPlay / 外部播放：接收端读的是 AVPlayerItem.externalMetadata，而不是锁屏的 nowPlayingInfo，
     /// 所以必须在播放项上带上歌名、歌手、专辑和封面，AirPlay 设备才会显示。
-    private func metadataItems(for song: Song, artwork: UIImage?) -> [AVMetadataItem] {
+    private func metadataItems(for song: Song, artworkData: Data?) -> [AVMetadataItem] {
         func make(_ id: AVMetadataIdentifier, _ value: NSCopying & NSObjectProtocol) -> AVMetadataItem {
             let m = AVMutableMetadataItem()
             m.identifier = id
@@ -573,8 +646,7 @@ final class Player {
         var items = [make(.commonIdentifierTitle, song.name as NSString),
                      make(.commonIdentifierArtist, (song.artist.isEmpty ? "未知歌手" : song.artist) as NSString)]
         if !song.album.isEmpty { items.append(make(.commonIdentifierAlbumName, song.album as NSString)) }
-        if let art = artwork,
-           let data = (art === artworkImage ? artworkJPEG : nil) ?? art.jpegData(compressionQuality: 0.85) {
+        if let data = artworkData {
             let m = AVMutableMetadataItem()
             m.identifier = .commonIdentifierArtwork
             m.value = data as NSData
@@ -585,12 +657,39 @@ final class Player {
         return items
     }
 
+    /// 把歌名 / 歌手 / 专辑 / 封面写进播放项的 externalMetadata。
+    /// 封面 JPEG（1024 大图，编码要几十毫秒）在后台线程编码，主线程不再卡顿；
+    /// 还没编码好时先不发，等后台编码完成再补写一次，避免 AirPlay 端封面闪一下又消失。
+    private func applyExternalMetadata(for song: Song) {
+        guard attachedSongKey == song.key else { return }
+        guard let entry = artworkEntry else {
+            av.currentItem?.externalMetadata = metadataItems(for: song, artworkData: nil)
+            return
+        }
+        if let ready = entry.jpegIfReady {
+            av.currentItem?.externalMetadata = metadataItems(for: song, artworkData: ready)
+            return
+        }
+        let key = song.key
+        Task.detached(priority: .utility) { [weak self] in
+            let data = entry.jpeg
+            await MainActor.run {
+                guard let self = self, self.attachedSongKey == key,
+                      self.artworkEntry === entry else { return }
+                self.av.currentItem?.externalMetadata = self.metadataItems(for: song, artworkData: data)
+            }
+        }
+    }
+
     private func attach(_ item: AVPlayerItem, for song: Song) {
         statusObs?.invalidate()
         statusObs = nil
         attachedSongKey = song.key
         let sameArt = artworkKey == song.key + "|" + song.pic
-        item.externalMetadata = metadataItems(for: song, artwork: sameArt ? artworkImage : nil)
+        // 换歌时先只带文字元数据：封面往往还没到，等封面就绪后由 applyArtwork 补写，
+        // 不在这里同步编码 1024 大图
+        item.externalMetadata = metadataItems(for: song,
+                                              artworkData: sameArt ? artworkEntry?.jpegIfReady : nil)
         // 锁屏封面不在换歌时清空，避免展开的封面 / 模糊背景被拆掉重建；新封面就绪后直接替换
         av.replaceCurrentItem(with: item)
         if item.status == .readyToPlay { startPlaying() }
@@ -889,19 +988,17 @@ final class Player {
 
     // MARK: - 锁屏信息
 
-    /// 根据前后台切换系统媒体信息：前台清空（灵动岛不出现），后台 / 锁屏时重新完整发布。
-    /// 例外：接着 AirPlay / 车机时前台也要发布——这些接收端读的就是 nowPlayingInfo，
-    /// 前台清空会让它们一直停在「未知音频」。
+    /// 根据前后台切换系统媒体信息：后台 / 锁屏时重新完整发布；前台只保留身份、不再刷新内容。
+    /// 例外：接着 AirPlay / 车机时前台也要完整发布——这些接收端读的就是 nowPlayingInfo，
+    /// 前台不更新会让它们一直停在「未知音频」。
     func setNowPlayingVisible(_ visible: Bool) {
         publishNowPlaying = visible
-        if shouldPublishNowPlaying {
-            updateNowPlaying(forceElapsed: true, force: true)
-        } else {
-            // 不在状态没变化时提前 return，才能清掉路由回调晚于前台回调而留下的媒体卡片。
-            clearNowPlaying()
-        }
+        updateNowPlaying(forceElapsed: true, force: true)
     }
 
+    /// 彻底注销 Now Playing 身份：只在真的没有歌在播（停止 / 队列清空）时调用。
+    /// 前台绝对不能调用——清空 nowPlayingInfo 并把 playbackState 设成 .stopped，
+    /// 系统就认不出「谁是当前正在播放的 App」，点灵动岛 / 锁屏标题只会展开、不会激活 App。
     private func clearNowPlaying() {
         let center = MPNowPlayingInfoCenter.default()
         if center.nowPlayingInfo != nil { center.nowPlayingInfo = nil }
@@ -911,16 +1008,14 @@ final class Player {
 
     private func updateNowPlaying(durationOverride: Double? = nil, elapsedOverride: Double? = nil,
                                   forceElapsed: Bool = false, force: Bool = false) {
-        // 后台 / 锁屏才发布；接着 AirPlay / 车机时前台也发布（接收端只认 nowPlayingInfo）。
-        // 其余前台情况主动清掉，避免灵动岛常驻媒体卡片。
-        guard shouldPublishNowPlaying else {
-            clearNowPlaying()
-            return
-        }
         guard let song = currentSong else {
+            // 真的没有歌在播才注销身份
             clearNowPlaying()
             return
         }
+        // 前台且没有接外部显示设备：保留已有的 Now Playing 身份，但不再刷新内容。
+        // 这样系统始终知道「是谁在播」，点灵动岛 / 锁屏标题能把 App 激活回来。
+        if !shouldPublishNowPlaying && !publishedInfo.isEmpty { return }
         // 以自己上一次写入的字典为基底，不再从系统读回（系统会复制 / 规范化其中的对象，
         // 读回来比较几乎永远不相等，会导致每次刷新都整份重写、连带封面被系统重新处理）。
         var info = publishedInfo
@@ -1104,9 +1199,7 @@ final class Player {
         if !force, Date().timeIntervalSince(lastRepublish) < 0.6 { return }
         lastRepublish = Date()
         ensureArtwork()
-        if attachedSongKey == song.key {
-            av.currentItem?.externalMetadata = metadataItems(for: song, artwork: artworkImage)
-        }
+        applyExternalMetadata(for: song)
         updateNowPlaying(forceElapsed: true, force: true)
         let key = song.key
         // 接收端握手有快有慢：0.6 秒与 2 秒各补发一次，确保晚握手的那台也能拿到完整信息
@@ -1114,9 +1207,7 @@ final class Player {
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 guard self.currentSong?.key == key, self.shouldPublishNowPlaying else { return }
-                if self.attachedSongKey == key {
-                    self.av.currentItem?.externalMetadata = self.metadataItems(for: song, artwork: self.artworkImage)
-                }
+                self.applyExternalMetadata(for: song)
                 self.updateNowPlaying(forceElapsed: true, force: true)
             }
         }
@@ -1139,7 +1230,7 @@ final class Player {
             return
         }
         artworkImage = nil
-        artworkJPEG = nil
+        artworkEntry = nil
         nowPlayingArtwork = nil
         nowPlayingArtworkKey = ""
         let localPath = Store.shared.localArtPath(for: song)
@@ -1157,7 +1248,7 @@ final class Player {
     private func applyArtwork(_ entry: ArtworkMemoryCache.Entry, for song: Song, key: String) {
         guard artworkKey == key else { return }
         artworkImage = entry.image
-        artworkJPEG = entry.jpeg
+        artworkEntry = entry
         nowPlayingArtwork = entry.makeArtwork()
         nowPlayingArtworkKey = key
         // 新封面刚提交，锁屏正在生成新的模糊背景；约 0.4 秒内推迟歌词行刷新，避免打断背景过渡
@@ -1166,10 +1257,9 @@ final class Player {
             // 走统一入口，force 保证新封面一定写进系统（否则「内容一致就跳过」会让锁屏一直停在旧图）
             updateNowPlaying(force: true)
         }
-        // 封面到了之后补进 AirPlay 元数据；只写到确实是这首歌的播放项（切歌解析期间当前项可能还是上一首）
-        if attachedSongKey == song.key {
-            av.currentItem?.externalMetadata = metadataItems(for: song, artwork: entry.image)
-        }
+        // 封面到了之后补进 AirPlay 元数据（内部按需在后台编码 JPEG，不卡主线程）；
+        // 只写到确实是这首歌的播放项（切歌解析期间当前项可能还是上一首）
+        applyExternalMetadata(for: song)
     }
 
     /// 封面还没拿到时补一次（开始播放 / 路由变化时调用，已有封面或正在加载则什么都不做）
@@ -1201,9 +1291,8 @@ final class Player {
             return hit
         }
         func store(_ img: UIImage) -> ArtworkMemoryCache.Entry? {
-            let jpeg = img.jpegData(compressionQuality: 0.85)
-            let entry = ArtworkMemoryCache.Entry(image: img, jpeg: jpeg)
-            let cost = Int(img.size.width * img.size.height * 4) + (jpeg?.count ?? 0)
+            let entry = ArtworkMemoryCache.Entry(image: img)
+            let cost = Int(img.size.width * img.size.height * 4)
             ArtworkMemoryCache.shared.setObject(entry, forKey: cacheKey, cost: cost)
             return entry
         }
@@ -1217,36 +1306,27 @@ final class Player {
            let img = decode(data) {
             return store(img)
         }
-        var queue: [String] = []
-        func enqueue(_ raw: String) {
+        // 1024 优先、失败立刻退 600，不再像以前那样失败后先干等 0.8 秒才重试。
+        // 1024 的地址和播放页封面完全一致，播放页下过就直接命中磁盘缓存，通常零网络等待。
+        func fetchOne(_ raw: String) async -> UIImage? {
             for size in [1024, 600] {
-                let u = Services.normalizeCoverURL(raw, size: size)
-                if !u.isEmpty && !queue.contains(u) { queue.append(u) }
-            }
-        }
-        enqueue(song.pic)
-        var refreshed = false
-        var idx = 0
-        while true {
-            if idx >= queue.count {
-                if refreshed { return nil }
-                refreshed = true
-                // 原地址全部失效：重新向接口要一次封面地址
-                var fresh = await Services.freshCoverUrl(for: song)
-                if fresh.isEmpty && song.source == 1 { fresh = await Services.coverUrl(for: song) }
-                enqueue(fresh)
-                if idx >= queue.count { return nil }
-            }
-            let url = queue[idx]
-            idx += 1
-            for attempt in 0..<2 {
                 if Task.isCancelled { return nil }
-                if let data = try? await HTTP.bytes(url: url, headers: ["User-Agent": "Mozilla/5.0"], timeout: 15),
-                   let img = decode(data) {
-                    return store(img)
-                }
-                if attempt == 0 { try? await Task.sleep(nanoseconds: 800_000_000) }
+                let u = Services.normalizeCoverURL(raw, size: size)
+                guard !u.isEmpty else { continue }
+                guard let data = await ImageLoader.shared.data(for: u) else { continue }
+                if let img = decode(data) { return img }
             }
+            return nil
         }
+        if !song.pic.isEmpty, let img = await fetchOne(song.pic) {
+            return store(img)
+        }
+        // 原地址全部失效：重新向接口要一次封面地址
+        var fresh = await Services.freshCoverUrl(for: song)
+        if fresh.isEmpty && song.source == 1 { fresh = await Services.coverUrl(for: song) }
+        if !fresh.isEmpty, let img = await fetchOne(fresh) {
+            return store(img)
+        }
+        return nil
     }
 }
