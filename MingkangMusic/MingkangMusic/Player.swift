@@ -44,11 +44,22 @@ final class Player {
     private var urlCache: [String: (url: String, at: Date)] = [:]
     private var artworkKey = ""
     private var artworkImage: UIImage?
+    private var timeObs: Any?
+    private var lyricCache: (key: String, lines: [LyricLine])?
+    private var lyricInflight: (key: String, task: Task<[LyricLine], Never>)?
+    /// 当前播放歌曲的歌词，用来把「正在唱的那一句」同步到锁屏 / AirPlay / 车机
+    private var nowLyricLines: [LyricLine] = []
+    private var nowLyricText = ""
 
     private init() {
         av.volume = Float(max(0, min(1, Store.shared.state.settings.volume)))
         av.automaticallyWaitsToMinimizeStalling = true
         av.actionAtItemEnd = .pause
+        av.allowsExternalPlayback = true
+        timeObs = av.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
+                                             queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.refreshLyricLine(force: false) }
+        }
         setupRemoteCommands()
         observeNotifications()
         observeTimeControl()
@@ -134,11 +145,15 @@ final class Player {
             guard let self = self,
                   let info = note.userInfo,
                   let raw = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
-                  let reason = AVAudioSession.RouteChangeReason(rawValue: raw),
-                  reason == .oldDeviceUnavailable else { return }
+                  let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
             Task { @MainActor in
-                self.av.pause()
-                self.postState()
+                if reason == .oldDeviceUnavailable {
+                    self.av.pause()
+                    self.postState()
+                } else {
+                    // AirPlay / 蓝牙 / 车机刚接入时，接收端错过了开播时发的歌名、封面，这里重新发一遍
+                    self.republishMetadata()
+                }
             }
         }
     }
@@ -262,19 +277,17 @@ final class Player {
                 Toast.show("这首歌暂时拿不到播放地址")
                 return nil
             }
-            // 无损 FLAC 文件大，AVPlayer 边下边播经常出「资源超出最大大小」之类的错误：
-            // 这类直接先落盘再播，从一开始就不走流式加载，用户看不到任何报错
-            if lv == "lossless" || url.path.lowercased().hasSuffix(".flac") {
+            // 无损 FLAC 文件大、波点（酷我）CDN 的分段响应也不规范，AVPlayer 边下边播经常报
+            // 「资源超出最大大小 / 文件过大」：这几类直接先落盘再播，不走流式加载，用户看不到任何报错
+            let isFlac = url.path.lowercased().hasSuffix(".flac")
+            if song.source == 1 || isFlac || lv == "lossless" {
                 if let d = await makeDownloadedItem(for: song, level: lv, urlString: urlString) { return d }
             }
-            let headers: [String: String] = [
-                "User-Agent": HTTP.UA,
-                "Referer": "https://music.163.com/",
-            ]
+            let headers = HTTP.audioHeaders(for: urlString)
             let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
             return AVPlayerItem(asset: asset)
         } catch {
-            Toast.show("无法播放：\(error.localizedDescription)")
+            Toast.show("无法播放：\(HTTP.friendlyMessage(error))")
             return nil
         }
     }
@@ -293,7 +306,12 @@ final class Player {
                      make(.commonIdentifierArtist, (song.artist.isEmpty ? "未知歌手" : song.artist) as NSString)]
         if !song.album.isEmpty { items.append(make(.commonIdentifierAlbumName, song.album as NSString)) }
         if let art = artwork, let data = art.jpegData(compressionQuality: 0.85) {
-            items.append(make(.commonIdentifierArtwork, data as NSData))
+            let m = AVMutableMetadataItem()
+            m.identifier = .commonIdentifierArtwork
+            m.value = data as NSData
+            m.dataType = kCMMetadataBaseDataType_JPEG as String   // 缺这一项时 AirPlay 接收端不显示封面
+            m.extendedLanguageTag = "und"
+            items.append(m)
         }
         return items
     }
@@ -324,6 +342,7 @@ final class Player {
                 }
             }
         }
+        loadNowPlayingLyrics(for: song)
         updateNowPlaying()
         loadArtwork(for: song)
     }
@@ -386,6 +405,7 @@ final class Player {
         // 在线播放失败（如「资源超出最大大小」这类系统流式加载错误）：
         // 先把整首歌下载到本地再播，绕开 AVPlayer 的网络加载；仍不行再逐级降音质重试
         let ladder: [String] = {
+            if song.source == 1 { return ["exhigh", "standard"] }
             let q = Store.shared.state.settings.quality
             switch q {
             case "lossless": return ["lossless", "exhigh", "standard"]
@@ -419,12 +439,14 @@ final class Player {
             guard !urlString.isEmpty else { return nil }
             let fm = FileManager.default
             let dir = fm.temporaryDirectory.appendingPathComponent("mkplay", isDirectory: true)
-            try? fm.removeItem(at: dir)   // 清掉上一首的临时文件
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            // 清掉旧的临时文件，但保留正在播放的那一首（拖动进度、AirPlay 接收端还要读它）
+            let playingPath = (av.currentItem?.asset as? AVURLAsset)?.url.path
+            for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] where f.path != playingPath {
+                try? fm.removeItem(at: f)
+            }
             let tmp = dir.appendingPathComponent(UUID().uuidString + ".part")
-            let resp = try await HTTP.downloadFile(url: urlString,
-                                                   headers: ["User-Agent": HTTP.UA, "Referer": "https://music.163.com/"],
-                                                   to: tmp, timeout: 300)
+            let resp = try await HTTP.downloadFile(url: urlString, headers: [:], to: tmp, timeout: 300)
             let size = ((try? fm.attributesOfItem(atPath: tmp.path))?[.size] as? NSNumber)?.intValue ?? 0
             if size < 10240 { return nil }
             let head = AudioFormat.head(path: tmp.path, length: 64)
@@ -522,9 +544,8 @@ final class Player {
             guard let url = URL(string: u) else { return }
             var r = URLRequest(url: url, timeoutInterval: 10)
             r.setValue("bytes=0-65535", forHTTPHeaderField: "Range")
-            r.setValue(HTTP.UA, forHTTPHeaderField: "User-Agent")
-            r.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
-            HTTP.session.dataTask(with: r).resume()   // 预热 TLS 与 CDN
+            for (k, v) in HTTP.audioHeaders(for: u) { r.setValue(v, forHTTPHeaderField: k) }
+            HTTP.audioSession.dataTask(with: r).resume()   // 预热 TLS 与 CDN
         }
     }
 
@@ -569,7 +590,12 @@ final class Player {
         var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
         info[MPMediaItemPropertyTitle] = song.name
         info[MPMediaItemPropertyArtist] = song.artist.isEmpty ? "未知歌手" : song.artist
-        if !song.album.isEmpty { info[MPMediaItemPropertyAlbumTitle] = song.album }
+        // 当前歌词放进「专辑」这一行：锁屏、AirPlay、车机都会显示这一行，
+        // 这是系统开放给第三方 App 唯一能显示歌词的位置；没有歌词时仍显示专辑名
+        if !nowLyricText.isEmpty { info[MPMediaItemPropertyAlbumTitle] = nowLyricText }
+        else if !song.album.isEmpty { info[MPMediaItemPropertyAlbumTitle] = song.album }
+        else { info[MPMediaItemPropertyAlbumTitle] = nil }
+        info[MPNowPlayingInfoPropertyExternalContentIdentifier] = song.key
         let d = duration
         if d > 0 {
             info[MPMediaItemPropertyPlaybackDuration] = d
@@ -581,6 +607,67 @@ final class Player {
         info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState = playing ? .playing : .paused
+    }
+
+    // MARK: - 歌词（播放页与锁屏 / AirPlay 共用同一份）
+
+    /// 同一首歌只请求一次歌词：播放页和锁屏同步同时要时共用同一个请求。
+    func lyrics(for song: Song) async -> [LyricLine] {
+        let key = song.key
+        if let c = lyricCache, c.key == key { return c.lines }
+        if let f = lyricInflight, f.key == key { return await f.task.value }
+        let task = Task.detached { () -> [LyricLine] in
+            parseLrc(await Services.lyricForPlayback(song))
+        }
+        lyricInflight = (key, task)
+        let lines = await task.value
+        if lyricInflight?.key == key { lyricInflight = nil }
+        if !lines.isEmpty { lyricCache = (key, lines) }
+        return lines
+    }
+
+    private func loadNowPlayingLyrics(for song: Song) {
+        nowLyricLines = []
+        nowLyricText = ""
+        let key = song.key
+        Task {
+            let lines = await self.lyrics(for: song)
+            guard self.currentSong?.key == key else { return }
+            self.nowLyricLines = lines
+            self.refreshLyricLine(force: true)
+        }
+    }
+
+    private func refreshLyricLine(force: Bool) {
+        guard !nowLyricLines.isEmpty else {
+            if !nowLyricText.isEmpty { nowLyricText = ""; updateNowPlaying() }
+            return
+        }
+        let ms = currentTime * 1000 + 60
+        var lo = 0, hi = nowLyricLines.count - 1, idx = -1
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            if Double(nowLyricLines[mid].ms) <= ms { idx = mid; lo = mid + 1 } else { hi = mid - 1 }
+        }
+        let text = idx >= 0 ? nowLyricLines[idx].text : ""
+        if !force && text == nowLyricText { return }
+        nowLyricText = text
+        updateNowPlaying()
+    }
+
+    /// 路由变化（接入 AirPlay 等）后重发歌名 / 歌手 / 封面 / 歌词行。
+    private func republishMetadata() {
+        guard let song = currentSong else { return }
+        av.currentItem?.externalMetadata = metadataItems(for: song, artwork: artworkImage)
+        updateNowPlaying()
+        let key = song.key
+        Task { @MainActor in
+            // 接收端握手需要一点时间，稍后再补发一次
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard self.currentSong?.key == key else { return }
+            self.av.currentItem?.externalMetadata = self.metadataItems(for: song, artwork: self.artworkImage)
+            self.updateNowPlaying()
+        }
     }
 
     private func loadArtwork(for song: Song) {

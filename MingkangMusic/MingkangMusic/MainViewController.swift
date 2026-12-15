@@ -323,11 +323,11 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             areaX = railX + railW
             areaW = max(0, w - areaX - safe.right)
         } else {
-            // 竖屏：底部悬浮液态玻璃胶囊 Dock，左右留边、稍微下沉贴近底部手势条
+            // 竖屏：底部悬浮液态玻璃胶囊 Dock，左右留边、悬在安全区上方
             let side: CGFloat = 18
             let dockW = min(max(240, w - side * 2), 380)
             tabBar.frame = CGRect(x: (w - dockW) / 2,
-                                  y: h - max(safe.bottom - 12, 8) - dockH,
+                                  y: h - safe.bottom - 4 - dockH,
                                   width: dockW, height: dockH)
             areaX = 0
             areaW = w

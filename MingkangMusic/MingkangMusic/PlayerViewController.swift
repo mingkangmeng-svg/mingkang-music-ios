@@ -111,6 +111,72 @@ final class LyricLabel: TapLabel {
     }
 }
 
+/// 歌名 / 歌手过长时不再用省略号截断，而是停顿后来回滚动显示完整内容。
+final class MarqueeLabel: UIView {
+    private let label = UILabel()
+    private let fade = CAGradientLayer()
+    private var observer: NSObjectProtocol?
+
+    var text: String? {
+        didSet { if oldValue != text { label.text = text; setNeedsLayout() } }
+    }
+    var font: UIFont {
+        get { label.font }
+        set { label.font = newValue; setNeedsLayout() }
+    }
+    var textColor: UIColor {
+        get { label.textColor }
+        set { label.textColor = newValue }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+        label.lineBreakMode = .byClipping
+        label.textAlignment = .left
+        addSubview(label)
+        fade.startPoint = CGPoint(x: 0, y: 0.5)
+        fade.endPoint = CGPoint(x: 1, y: 0.5)
+        fade.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
+        // App 从后台回来时系统会清掉动画，重新排一次
+        observer = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification,
+                                                          object: nil, queue: .main) { [weak self] _ in
+            self?.setNeedsLayout()
+        }
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:)") }
+    deinit { if let o = observer { NotificationCenter.default.removeObserver(o) } }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width, h = bounds.height
+        guard w > 0, h > 0 else { return }
+        let textW = ceil(label.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: h)).width)
+        label.layer.removeAllAnimations()
+        label.frame = CGRect(x: 0, y: 0, width: max(textW, w), height: h)
+        let overflow = textW - w
+        if overflow > 1 {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            fade.frame = bounds
+            fade.locations = [0, NSNumber(value: Double(max(0.5, 1 - 18 / w))), 1]
+            CATransaction.commit()
+            layer.mask = fade
+            let travel = Double(overflow) + 18
+            let anim = CAKeyframeAnimation(keyPath: "transform.translation.x")
+            anim.values = [0, 0, -travel, -travel, 0].map { NSNumber(value: $0) }
+            anim.keyTimes = [0, 0.18, 0.55, 0.72, 1].map { NSNumber(value: $0) }
+            let ease = CAMediaTimingFunction(name: .easeInEaseOut)
+            anim.timingFunctions = [ease, ease, ease, ease]
+            anim.duration = max(7, travel / 28 * 2 + 3.5)
+            anim.repeatCount = .infinity
+            label.layer.add(anim, forKey: "marquee")
+        } else {
+            layer.mask = nil
+        }
+    }
+}
+
 // MARK: - cover page
 
 /// 封面页：自己负责把封面排成居中的正方形（左右留白、不贴边、不拉伸），
@@ -154,13 +220,13 @@ final class CoverPageView: UIView {
         guard w > 0, h > 0 else { return }
         let side = max(60, min(w - horizontalInset * 2, h - 8))
         let size = CGSize(width: side, height: side)
-        // 缩放 transform 加在 wrap 上（封面 + 底板 + 阴影一起缩），用 bounds + center 布局避免错位
-        wrap.bounds = CGRect(origin: .zero, size: size)
-        wrap.center = CGPoint(x: w / 2, y: h / 2)
+        wrap.frame = CGRect(x: (w - side) / 2, y: (h - side) / 2, width: side, height: side)
         let radius = side * 0.075
         wrap.layer.cornerRadius = radius
         imageView.layer.cornerRadius = radius
-        imageView.frame = CGRect(origin: .zero, size: size)
+        // 用 bounds + center 而不是 frame：封面有播放/暂停的缩放 transform，直接改 frame 会错位
+        imageView.bounds = CGRect(origin: .zero, size: size)
+        imageView.center = CGPoint(x: side / 2, y: side / 2)
         placeholderIcon.frame = CGRect(origin: .zero, size: size)
         wrap.layer.shadowPath = UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: radius).cgPath
     }
@@ -180,8 +246,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     private let lyricScroll = UIScrollView()
     private let lyricStack = UIStackView()
     private let dots = DotsView()
-    private let nameLabel = UILabel()
-    private let artistLabel = UILabel()
+    private let nameLabel = MarqueeLabel()
+    private let artistLabel = MarqueeLabel()
+    private let lyricMask = CAGradientLayer()
+    private var lastLayoutSize = CGSize.zero
     private let favButton = UIButton(type: .custom)
     private let seek = SeekControl()
     private let curLabel = UILabel()
@@ -247,6 +315,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
 
         lyricPage.isHidden = true
         lyricPage.clipsToBounds = true
+        // 歌词上下边缘渐隐，滚动时不会被硬切掉
+        lyricMask.colors = [UIColor.clear.cgColor, UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
+        lyricMask.locations = [0, 0.1, 0.84, 1]
+        lyricPage.layer.mask = lyricMask
         pager.addSubview(lyricPage)
         lyricScroll.showsVerticalScrollIndicator = false
         lyricScroll.alwaysBounceVertical = true
@@ -279,12 +351,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
 
         nameLabel.font = .systemFont(ofSize: 22, weight: .bold)
         nameLabel.textColor = .white
-        nameLabel.lineBreakMode = .byTruncatingTail
         view.addSubview(nameLabel)
 
         artistLabel.font = .systemFont(ofSize: 16)
         artistLabel.textColor = .lyricIdle
-        artistLabel.lineBreakMode = .byTruncatingTail
         view.addSubview(artistLabel)
 
         favButton.titleLabel?.font = .systemFont(ofSize: 30)
@@ -448,8 +518,16 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             playButton.layer.cornerRadius = 36
         }
         dots.page = page
-        if let target = lyricLabels[safeIndex: lyricIndex] {
-            DispatchQueue.main.async { self.scrollToLyric(target, animated: false) }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        lyricMask.frame = lyricPage.bounds
+        CATransaction.commit()
+        // 只在尺寸真正变化（旋转等）时重新对齐歌词，避免每次布局都打断滚动
+        if view.bounds.size != lastLayoutSize {
+            lastLayoutSize = view.bounds.size
+            if let target = lyricLabels[safeIndex: lyricIndex] {
+                DispatchQueue.main.async { self.scrollToLyric(target, animated: false) }
+            }
         }
     }
 
@@ -472,7 +550,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         // 播放时封面弹起、暂停时收缩，用弹簧动画更有液态感
         UIView.animate(withDuration: 0.55, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.5,
                        options: [.allowUserInteraction, .beginFromCurrentState]) {
-            self.coverPage.wrap.transform = playing ? .identity : CGAffineTransform(scaleX: 0.86, y: 0.86)
+            self.coverImage.transform = playing ? .identity : CGAffineTransform(scaleX: 0.86, y: 0.86)
         }
         if let song = song { refreshFav(song) }
     }
@@ -516,21 +594,18 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         let token = lyricLoadToken
         cancelLyricResume()
         lyricAutoScrollPaused = false
-        rebuildLyrics([])
-        Task.detached { [weak self] in
-            let text = await Services.lyricForPlayback(song)
-            let lines = parseLrc(text)
-            await MainActor.run {
-                guard let self = self, self.lyricLoadToken == token else { return }
-                if Player.shared.currentSong?.key != song.key { return }
-                self.rebuildLyrics(lines)
-                self.lyricIndex = -1
-                self.syncLyric(Player.shared.currentTime)
-            }
+        rebuildLyrics([], emptyText: "歌词加载中…")
+        Task { [weak self] in
+            let lines = await Player.shared.lyrics(for: song)
+            guard let self = self, self.lyricLoadToken == token else { return }
+            if Player.shared.currentSong?.key != song.key { return }
+            self.rebuildLyrics(lines)
+            self.lyricIndex = -1
+            self.syncLyric(Player.shared.currentTime)
         }
     }
 
-    private func rebuildLyrics(_ lines: [LyricLine]) {
+    private func rebuildLyrics(_ lines: [LyricLine], emptyText: String = "暂无歌词") {
         lyrics = lines
         lyricIndex = -1
         for v in lyricStack.arrangedSubviews {
@@ -540,7 +615,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         lyricLabels = []
         if lines.isEmpty {
             let empty = UILabel()
-            empty.text = "暂无歌词"
+            empty.text = emptyText
             empty.font = .systemFont(ofSize: 17)
             empty.textColor = .lyricIdle
             empty.textAlignment = .center
@@ -557,7 +632,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             l.numberOfLines = 0
             l.lineBreakMode = .byWordWrapping
             l.alpha = 0.42
-            l.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
+            l.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
             l.onTap = { [weak self] in
                 Player.shared.seek(to: Double(line.ms) / 1000.0)
                 Toast.show("已跳到 " + fmtTime(Double(line.ms) / 1000.0))
@@ -574,19 +649,30 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
 
     private func syncLyric(_ time: Double) {
         if lyricLabels.isEmpty { return }
-        let ms = time * 1000
-        var idx = -1
-        for (i, line) in lyrics.enumerated() {
-            if Double(line.ms) <= ms + 60 { idx = i } else { break }
+        // 二分查找当前行；每个刷新周期都检查，歌词不再有最多 1 秒的延迟
+        let ms = time * 1000 + 60
+        var lo = 0, hi = lyrics.count - 1, idx = -1
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            if Double(lyrics[mid].ms) <= ms { idx = mid; lo = mid + 1 } else { hi = mid - 1 }
         }
         if idx == lyricIndex { return }
         lyricIndex = idx
         let stamp = (idx >= 0 && idx < lyrics.count) ? lyrics[idx].ms : -1
-        for (i, l) in lyricLabels.enumerated() {
-            let same = stamp >= 0 && i < lyrics.count && lyrics[i].ms == stamp
-            let on = i == idx || same
-            l.alpha = on ? 1 : CGFloat(max(0.32, 0.6 - 0.08 * Double(abs(i - idx))))
-            l.transform = on ? .identity : CGAffineTransform(scaleX: 0.9, y: 0.9)
+        let apply = {
+            for (i, l) in self.lyricLabels.enumerated() {
+                let same = stamp >= 0 && i < self.lyrics.count && self.lyrics[i].ms == stamp
+                let on = i == idx || same
+                l.alpha = on ? 1 : CGFloat(max(0.28, 0.58 - 0.07 * Double(abs(i - idx))))
+                l.transform = on ? .identity : CGAffineTransform(scaleX: 0.92, y: 0.92)
+            }
+        }
+        if lyricPage.isHidden || view.window == nil {
+            apply()
+        } else {
+            UIView.animate(withDuration: 0.38, delay: 0,
+                           options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut],
+                           animations: apply)
         }
         if idx >= 0 && idx < lyricLabels.count {
             scrollToLyric(lyricLabels[idx], animated: true)
@@ -596,14 +682,23 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     private func scrollToLyric(_ target: LyricLabel, animated: Bool) {
         // 用户正在手动滑动（或刚松手在浏览别的段落）时不要抢滚动位置
         if lyricAutoScrollPaused { return }
-        view.layoutIfNeeded()
-        let y = target.frame.midY - lyricScroll.bounds.height * 0.36
+        lyricStack.layoutIfNeeded()
+        let y = target.center.y - lyricScroll.bounds.height * 0.36
         let minY = -lyricScroll.contentInset.top
         let maxY = max(minY, lyricScroll.contentSize.height - lyricScroll.bounds.height + lyricScroll.contentInset.bottom)
         let clamped = min(max(minY, y), maxY)
-        let cur = lyricScroll.contentOffset.y
-        if abs(cur - clamped) < 0.5 && !animated { return }
-        lyricScroll.setContentOffset(CGPoint(x: 0, y: clamped), animated: animated)
+        // 动画进行中 contentOffset 已是终点，真实位置要看 presentation 层
+        let cur = lyricScroll.layer.presentation()?.bounds.origin.y ?? lyricScroll.contentOffset.y
+        if abs(cur - clamped) < 0.5 { return }
+        if animated && !lyricPage.isHidden && view.window != nil {
+            UIView.animate(withDuration: 0.55, delay: 0, usingSpringWithDamping: 0.92, initialSpringVelocity: 0,
+                           options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseInOut]) {
+                self.lyricScroll.contentOffset = CGPoint(x: 0, y: clamped)
+            }
+        } else {
+            lyricScroll.layer.removeAllAnimations()
+            lyricScroll.setContentOffset(CGPoint(x: 0, y: clamped), animated: false)
+        }
     }
 
     // MARK: lyric scroll hand-off
@@ -639,8 +734,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         guard scrollView === lyricScroll else { return }
         cancelLyricResume()
         lyricAutoScrollPaused = true
-        // 掐掉正在进行的自动滚动动画，手指落下就能立刻接管
-        let y = lyricScroll.contentOffset.y
+        // 掐掉正在进行的自动滚动动画，手指落下就能立刻接管（停在动画当前位置，不跳到终点）
+        let y = lyricScroll.layer.presentation()?.bounds.origin.y ?? lyricScroll.contentOffset.y
+        lyricScroll.layer.removeAllAnimations()
         lyricScroll.setContentOffset(CGPoint(x: 0, y: y), animated: false)
     }
 
@@ -678,8 +774,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         if sec != lastSec {
             lastSec = sec
             curLabel.text = fmtTime(t)
-            syncLyric(t)
         }
+        syncLyric(t)
         if d != lastDur {
             lastDur = d
             allLabel.text = fmtTime(d)

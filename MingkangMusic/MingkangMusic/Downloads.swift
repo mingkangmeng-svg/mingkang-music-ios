@@ -54,7 +54,7 @@ final class DownloadManager {
         // 流式落盘：无损 FLAC 动辄 30-60MB，整首读进内存既慢又容易超时失败
         let tmpFile = dir.appendingPathComponent(stem + ".part")
         defer { try? fm.removeItem(at: tmpFile) }
-        let resp = try await HTTP.downloadFile(url: url, headers: ["User-Agent": HTTP.UA], to: tmpFile, timeout: 300)
+        let resp = try await HTTP.downloadFile(url: url, headers: [:], to: tmpFile, timeout: 300)
         let size = ((try? fm.attributesOfItem(atPath: tmpFile.path))?[.size] as? NSNumber)?.intValue ?? 0
         if size < 10240 { throw HTTPError("音频下载失败") }
         let headData = AudioFormat.head(path: tmpFile.path, length: 64)

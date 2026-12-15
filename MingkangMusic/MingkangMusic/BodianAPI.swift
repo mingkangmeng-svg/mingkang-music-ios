@@ -121,6 +121,11 @@ enum BodianAPI {
     }
 
     static func audioUrl(_ id: String, preferHigh: Bool = true) async throws -> String {
+        try await audioUrlInfo(id, preferHigh: preferHigh).url
+    }
+
+    /// trial = true 表示只拿到试听片段（status 3），调用方可以优先换别的来源。
+    static func audioUrlInfo(_ id: String, preferHigh: Bool = true) async throws -> (url: String, trial: Bool) {
         let right = try await call(API_HOST, "/api/play/music/v2/checkRight",
                                    params: [("musicId", id), ("freeSign", "")],
                                    body: ["musicId": id, "freeSign": ""], method: "GET", signed: true)
@@ -129,7 +134,7 @@ enum BodianAPI {
         if status == 3 {
             let aud = r.dict("audition")
             let u = aud.str("https").isEmpty ? aud.str("url") : aud.str("https")
-            if !u.isEmpty { return u }
+            if !u.isEmpty { return (u, true) }
             throw HTTPError("波点：仅提供试听")
         }
         if status == 7 || status == -1 {
@@ -148,7 +153,7 @@ enum BodianAPI {
                                        body: body, method: "GET", signed: true)
                 let a = j.dict("data")
                 let u = a.str("audioHttpsUrl").isEmpty ? a.str("audioUrl") : a.str("audioHttpsUrl")
-                if !u.isEmpty { return u }
+                if !u.isEmpty { return (u, false) }
             } catch let e as HTTPError {
                 lastErr = e
             }

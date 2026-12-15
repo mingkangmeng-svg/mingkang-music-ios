@@ -256,3 +256,14 @@ MingkangMusic/
 | `PlayerViewController.swift` | 新增 `CoverPageView`（自排版正方形封面、占位图标、圆角阴影）；`LyricLabel` 增加文字区域 `hitTest`；封面请求 1024；移除旧 `layoutCover` |
 | `Services.swift` | `ImageLoader` 换图先清旧图、校验 HTTP 状态、后台解码、失败回调；`loadCover` 增加本地/网络封面失败兜底与详情接口重解析；新增 `normalizeCoverURL` |
 | `Info.plist` / `Pages.swift` | 版本号 1.0.10 (1010) |
+
+---
+
+## 1.0.15 修复与优化
+
+- 修复：波点音源播放提示「文件过大」。波点歌曲现在优先使用波点自己的 mp3 地址（不再默认去网易云取无损 FLAC），
+  播放前先流式落盘再播，酷我 CDN 不再带网易云 Referer；整文件下载失败时自动改用 1MB 分块 Range 下载。
+- 修复：AirPlay 不显示歌名 / 封面 / 歌词。封面元数据补上 JPEG 数据类型；接入 AirPlay / 蓝牙 / 车机时重新发送元数据；
+  当前歌词同步到「专辑」行（系统唯一开放给第三方 App 的显示位），播放页与锁屏共用同一份歌词请求。
+- 优化：歌名 / 歌手过长时跑马灯滚动显示完整内容。
+- 优化：歌词页改为每帧二分定位（原来最多延迟 1 秒）、逐行渐变动画、弹簧滚动、上下边缘渐隐、手指按下时停在当前位置，增加「歌词加载中」状态。
