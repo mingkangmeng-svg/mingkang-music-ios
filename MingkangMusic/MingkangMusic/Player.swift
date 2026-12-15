@@ -4,6 +4,31 @@ import AVFoundation
 import AVKit
 import MediaPlayer
 
+/// 音频会话统一配置。
+/// 使用 `.longFormAudio` 路由策略（音乐 / 播客 / 有声书这类长音频的标准做法）：
+/// AirPlay 2 会使用更大的缓冲，网络抖动时不容易断断续续，选路也走系统统一的路由；
+/// 若系统拒绝该策略（极少数情况），自动退回普通 playback，保证一定能出声。
+enum AudioSessionSetup {
+    private static var longFormUnsupported = false
+
+    static func configure() {
+        let session = AVAudioSession.sharedInstance()
+        if !longFormUnsupported {
+            if session.category != .playback || session.routeSharingPolicy != .longFormAudio {
+                do {
+                    try session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
+                } catch {
+                    longFormUnsupported = true
+                    try? session.setCategory(.playback, mode: .default, options: [])
+                }
+            }
+        } else if session.category != .playback {
+            try? session.setCategory(.playback, mode: .default, options: [])
+        }
+        try? session.setActive(true)
+    }
+}
+
 /// 播放引擎：AVPlayer 队列播放 + 后台播放 + 锁屏/控制中心控制。
 ///
 /// 线程约定：整个类由 @MainActor 隔离，所有状态变更、通知、锁屏信息更新都在主线程完成。
@@ -45,6 +70,9 @@ final class Player {
     private var artworkKey = ""
     private var artworkImage: UIImage?
     private var artworkTask: Task<Void, Never>?
+    /// 封面的 JPEG 数据只在下载完成时编码一次（后台线程），AirPlay 元数据反复刷新时直接复用，不在主线程重复编码
+    private var artworkJPEG: Data?
+    private var lastRepublish = Date.distantPast
     private var timeObs: Any?
     /// 多首歌的歌词内存缓存（最近播放过的歌切回来秒出）
     private var lyricCache: [String: [LyricLine]] = [:]
@@ -102,11 +130,7 @@ final class Player {
 
     /// 确保音频会话可用（回到前台、被来电打断后重新播放都需要）。
     private func activateSession() {
-        let session = AVAudioSession.sharedInstance()
-        if session.category != .playback {
-            try? session.setCategory(.playback, mode: .default, options: [])
-        }
-        try? session.setActive(true)
+        AudioSessionSetup.configure()
     }
 
     // MARK: - 通知 / 远程控制
@@ -226,6 +250,11 @@ final class Player {
             Task { @MainActor in self.seek(to: position) }
             return .success
         }
+        // 显式打开锁屏 / 控制中心 / 车机用到的命令，拖动锁屏进度条才会生效
+        let commands: [MPRemoteCommand] = [cc.playCommand, cc.pauseCommand, cc.togglePlayPauseCommand,
+                                           cc.nextTrackCommand, cc.previousTrackCommand,
+                                           cc.changePlaybackPositionCommand]
+        commands.forEach { $0.isEnabled = true }
     }
 
     private func postState() {
@@ -254,6 +283,7 @@ final class Player {
         resumeAfterReload = nil
 
         activateSession()
+        prepareNowPlaying(for: song)
         Store.shared.addRecent(song)
         postOnMain(.libraryChanged)
         postState()
@@ -265,6 +295,25 @@ final class Player {
             return
         }
         attach(item, for: song)
+    }
+
+    /// 换歌的第一时间就刷新锁屏 / 控制中心：先显示新歌歌名和歌手，清掉上一首的封面、歌词和进度，
+    /// 并行去拉封面，不必等播放地址解析完（以前要等音频开始加载后才开始拉封面，锁屏会长时间停在上一首）。
+    private func prepareNowPlaying(for song: Song) {
+        nowLyricLines = []
+        nowLyricText = ""
+        if artworkKey != song.key + "|" + song.pic {
+            var cleared = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+            cleared[MPMediaItemPropertyArtwork] = nil
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = cleared
+        }
+        updateNowPlaying()
+        // 播放项还是上一首的，时长 / 进度先按新歌重置
+        var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = 0
+        info[MPMediaItemPropertyPlaybackDuration] = song.duration > 0 ? Double(song.duration) / 1000.0 : nil
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        loadArtwork(for: song)
     }
 
     private func makeItem(for song: Song, level: String? = nil) async -> AVPlayerItem? {
@@ -320,7 +369,8 @@ final class Player {
         var items = [make(.commonIdentifierTitle, song.name as NSString),
                      make(.commonIdentifierArtist, (song.artist.isEmpty ? "未知歌手" : song.artist) as NSString)]
         if !song.album.isEmpty { items.append(make(.commonIdentifierAlbumName, song.album as NSString)) }
-        if let art = artwork, let data = art.jpegData(compressionQuality: 0.85) {
+        if let art = artwork,
+           let data = (art === artworkImage ? artworkJPEG : nil) ?? art.jpegData(compressionQuality: 0.85) {
             let m = AVMutableMetadataItem()
             m.identifier = .commonIdentifierArtwork
             m.value = data as NSData
@@ -619,10 +669,16 @@ final class Player {
         if d > 0 {
             info[MPMediaItemPropertyPlaybackDuration] = d
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
+        } else {
+            // 时长未知时不要留着上一首的时长 / 进度，锁屏进度条会错
+            info[MPMediaItemPropertyPlaybackDuration] = nil
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = nil
         }
         info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
         info[MPNowPlayingInfoPropertyIsLiveStream] = false
-        info[MPNowPlayingInfoPropertyPlaybackRate] = playing ? 1.0 : 0.0
+        // 缓冲中（isActive）也算播放：否则锁屏的播放 / 暂停图标会在缓冲时来回跳
+        let active = isActive
+        info[MPNowPlayingInfoPropertyPlaybackRate] = active ? 1.0 : 0.0
         info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
         // 信息字典被重置过（例如被系统清空）时，把当前歌曲已经拿到的封面补回去
         if info[MPMediaItemPropertyArtwork] == nil, let img = artworkImage,
@@ -630,7 +686,7 @@ final class Player {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-        MPNowPlayingInfoCenter.default().playbackState = playing ? .playing : .paused
+        MPNowPlayingInfoCenter.default().playbackState = active ? .playing : .paused
     }
 
     // MARK: - 歌词（播放页与锁屏 / AirPlay 共用同一份）
@@ -729,6 +785,9 @@ final class Player {
     /// 路由变化（接入 AirPlay 等）后重发歌名 / 歌手 / 封面 / 歌词行。
     private func republishMetadata() {
         guard let song = currentSong else { return }
+        // 路由变化会连发好几次通知：0.6 秒内只处理一次，避免反复重设元数据
+        if Date().timeIntervalSince(lastRepublish) < 0.6 { return }
+        lastRepublish = Date()
         ensureArtwork()
         av.currentItem?.externalMetadata = metadataItems(for: song, artwork: artworkImage)
         updateNowPlaying()
@@ -753,14 +812,16 @@ final class Player {
         artworkTask?.cancel()
         artworkKey = key
         artworkImage = nil
+        artworkJPEG = nil
         let localPath = Store.shared.localArtPath(for: song)
         artworkTask = Task { [weak self] in
-            let image = await Player.fetchArtwork(for: song, localPath: localPath)
+            let result = await Player.fetchArtwork(for: song, localPath: localPath)
             guard let self = self, !Task.isCancelled,
                   self.artworkKey == key, self.currentSong?.key == song.key else { return }
             self.artworkTask = nil
-            guard let img = image else { return }
+            guard let (img, jpeg) = result else { return }
             self.artworkImage = img
+            self.artworkJPEG = jpeg
             var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
             MPNowPlayingInfoCenter.default().nowPlayingInfo = info
@@ -775,7 +836,7 @@ final class Player {
         loadArtwork(for: song)
     }
 
-    nonisolated private static func fetchArtwork(for song: Song, localPath: String?) async -> UIImage? {
+    nonisolated private static func fetchArtwork(for song: Song, localPath: String?) async -> (UIImage, Data?)? {
         func decode(_ data: Data) -> UIImage? {
             guard data.count > 512 else { return nil }
             return ImageLoader.downsample(data: data, maxPixel: 1024) ?? UIImage(data: data)
@@ -783,7 +844,7 @@ final class Player {
         if let path = localPath,
            let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe),
            let img = decode(data) {
-            return img
+            return (img, img.jpegData(compressionQuality: 0.85))
         }
         var queue: [String] = []
         func enqueue(_ raw: String) {
@@ -811,7 +872,7 @@ final class Player {
                 if Task.isCancelled { return nil }
                 if let data = try? await HTTP.bytes(url: url, headers: ["User-Agent": "Mozilla/5.0"], timeout: 15),
                    let img = decode(data) {
-                    return img
+                    return (img, img.jpegData(compressionQuality: 0.85))
                 }
                 if attempt == 0 { try? await Task.sleep(nanoseconds: 800_000_000) }
             }

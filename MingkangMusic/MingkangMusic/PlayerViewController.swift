@@ -1146,8 +1146,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     private func startTimer() {
         lastSec = -1
         lastDur = -1
-        // 跟随屏幕刷新率（ProMotion 最高 120Hz），歌词高亮和进度条都更跟手
-        progressTicker.start()
+        // 跟随屏幕刷新（最高 60Hz 足够：进度条一帧只动不到 0.2pt，再高只是白白耗电；动画本身仍然 120Hz）
+        progressTicker.start(minimum: 30, maximum: 60, preferred: 60)
         tick()
     }
 

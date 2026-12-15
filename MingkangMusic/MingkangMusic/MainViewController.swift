@@ -238,6 +238,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     private var neteaseFavSyncedAt = Date.distantPast
     private var songRows: [SongRowView] = []
     private var rowFillToken = 0
+    private var lastCoverScanY: CGFloat = -10_000
     private weak var activeRowsStack: UIStackView?
     private weak var activeHeaderLabel: UILabel?
     private var activeRowsOptions = SongRowView.Options(showDownload: false, showFav: true)
@@ -1644,6 +1645,8 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         for row in songRows where !row.hasLoadedCover {
             guard let card = row.superview else { continue }
             let r = card.convert(card.bounds, to: scrollView)
+            // 行是按从上到下的顺序建的：过了可视区下沿后面的就都不用看了（长榜单每帧少几百次坐标换算）
+            if r.minY > visible.maxY && r.height > 0 { break }
             if r.maxY >= visible.minY && r.minY <= visible.maxY {
                 row.loadCoverIfNeeded()
             }
@@ -1658,6 +1661,9 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard scrollView === self.scrollView else { return }
+        // 120Hz 下 didScroll 每秒触发 120 次：位移不到 48pt 不扫描，停下时 didEnd* 还会再补扫一次
+        if abs(scrollView.contentOffset.y - lastCoverScanY) < 48 { return }
+        lastCoverScanY = scrollView.contentOffset.y
         loadVisibleCovers()
     }
 
