@@ -167,13 +167,25 @@ enum BodianAPI {
     static func lyric(_ id: String) async throws -> String {
         let query = "type=lyric&req=2&lrcx=1&rid=\(id)&songname=&artist=&corp=kuwo&fromchannel=bodian"
         let q = Data(query.utf8).base64EncodedString()
-        let j = try await call(LYRIC_HOST, "/mobi.s", params: [("f", "bodian"), ("q", q)],
-                               method: "GET", signed: false)
-        let content = j.dict("data").str("content")
-        if content.isEmpty { return "" }
-        guard let data = Data(base64Encoded: content), let text = String(data: data, encoding: .utf8) else { return "" }
-        let stripped = text.replacingOccurrences(of: "<-?\\d+,-?\\d+>", with: "", options: .regularExpression)
-        return stripped.replacingOccurrences(of: "\\[kuwo:[^\\]]*\\]", with: "", options: .regularExpression)
+        var lastError: Error?
+        for attempt in 0..<2 {
+            do {
+                let j = try await call(LYRIC_HOST, "/mobi.s", params: [("f", "bodian"), ("q", q)],
+                                       method: "GET", signed: false)
+                let content = j.dict("data").str("content")
+                if content.isEmpty { return "" }
+                guard let data = Data(base64Encoded: content), let text = String(data: data, encoding: .utf8) else { return "" }
+                let stripped = text.replacingOccurrences(of: "<-?\\d+,-?\\d+>", with: "", options: .regularExpression)
+                let out = stripped.replacingOccurrences(of: "\\[kuwo:[^\\]]*\\]", with: "", options: .regularExpression)
+                if !out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return out }
+                if attempt == 0 { try? await Task.sleep(nanoseconds: 320_000_000) }
+            } catch {
+                lastError = error
+                if attempt == 0 { try? await Task.sleep(nanoseconds: 320_000_000) }
+            }
+        }
+        if let e = lastError { throw e }
+        return ""
     }
 
     static func qrKey() async throws -> String {

@@ -142,14 +142,30 @@ enum NeteaseAPI {
         return "https://music.163.com/song/media/outer/url?id=\(id).mp3"
     }
 
+    /// 合并原词与翻译歌词（同时间戳分组由 parseLrc 处理）
+    private static func mergedLyric(_ j: [String: Any]) -> String {
+        let lrc = j.dict("lrc").str("lyric")
+        let mainText = lrc.trimmingCharacters(in: .whitespacesAndNewlines)
+        if mainText.isEmpty { return "" }
+        let trans = j.dict("tlyric").str("lyric")
+        if trans.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return lrc }
+        return lrc + "\n" + trans
+    }
+
     static func lyric(id: String, cookie: String) async -> String {
-        if let j = try? await HTTP.json(url: BASE + "/api/song/lyric?id=\(id)&lv=1&kv=1&tv=-1") {
-            let text = j.dict("lrc").str("lyric")
-            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
+        var headers: [String: String] = [:]
+        if !cookie.isEmpty { headers["Cookie"] = cookie }
+        // 带上 os=pc 与 rv=-1，部分歌曲必须带登录 Cookie 才返回完整歌词
+        let url = BASE + "/api/song/lyric?os=pc&id=\(id)&lv=-1&kv=-1&tv=-1&rv=-1"
+        if let j = try? await HTTP.json(url: url, headers: headers) {
+            let text = mergedLyric(j)
+            if !text.isEmpty { return text }
         }
-        if let res = try? await Weapi.post("/weapi/song/lyric", ["id": id, "lv": 1, "kv": 1, "tv": -1],
+        if let res = try? await Weapi.post("/weapi/song/lyric",
+                                           ["id": id, "lv": -1, "kv": -1, "tv": -1, "rv": -1],
                                            cookie: cookie.isEmpty ? nil : cookie) {
-            return res.json.dict("lrc").str("lyric")
+            let text = mergedLyric(res.json)
+            if !text.isEmpty { return text }
         }
         return ""
     }

@@ -341,6 +341,7 @@ final class CacheManager {
     func totalCacheBytes() -> Int64 {
         var total = directoryBytes(audioCacheDir)
         total += directoryBytes(playTmpDir)
+        total += directoryBytes(LyricCache.dir)
         total += Int64(HTTP.session.configuration.urlCache?.currentDiskUsage ?? 0)
         total += Int64(ImageLoader.shared.diskCacheBytes)
         return total
@@ -366,6 +367,7 @@ final class CacheManager {
         let keep: Set<String> = playingPath.map { Set([$0]) } ?? []
         var freed = removeFiles(in: audioCacheDir, keeping: keep)
         freed += removeFiles(in: playTmpDir, keeping: keep)
+        freed += removeFiles(in: LyricCache.dir, keeping: keep)
         let usage = Int64(HTTP.session.configuration.urlCache?.currentDiskUsage ?? 0)
             + Int64(ImageLoader.shared.diskCacheBytes)
         HTTP.session.configuration.urlCache?.removeAllCachedResponses()
@@ -385,7 +387,7 @@ final class CacheManager {
            now.timeIntervalSince(last) < autoCleanThrottle { return }
         defaults.set(now, forKey: autoCleanKey)
         let cutoff = now.addingTimeInterval(-CacheManager.expireInterval)
-        let dirs = [audioCacheDir, playTmpDir]
+        let dirs = [audioCacheDir, playTmpDir, LyricCache.dir]
         let keepPath = playingPath
         DispatchQueue.global(qos: .utility).async {
             let fm = FileManager.default

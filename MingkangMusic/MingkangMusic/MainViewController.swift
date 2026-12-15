@@ -499,7 +499,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             // 竖屏：底部悬浮液态玻璃胶囊 Dock，左右留边；比安全区再往下压一点
             let side: CGFloat = 18
             let dockW = min(max(240, w - side * 2), 380)
-            let dockDrop: CGFloat = 6
+            let dockDrop: CGFloat = 10
             tabBar.frame = CGRect(x: (w - dockW) / 2,
                                   y: h - max(safe.bottom - 8, 6) - dockH + dockDrop,
                                   width: dockW, height: dockH)

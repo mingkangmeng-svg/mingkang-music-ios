@@ -919,6 +919,24 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             self.rebuildLyrics(lines)
             self.lyricIndex = -1
             self.syncLyric(Player.shared.currentTime)
+            if lines.isEmpty { self.scheduleLyricRetry(for: song, token: token) }
+        }
+    }
+
+    /// 歌词接口偶发失败时稍后静默重试一次，成功后直接替换「暂无歌词」，不闪现「加载中」
+    private func scheduleLyricRetry(for song: Song, token: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self = self, self.lyricLoadToken == token,
+                  Player.shared.currentSong?.key == song.key else { return }
+            Task { [weak self] in
+                let lines = await Player.shared.lyrics(for: song)
+                guard let self = self, self.lyricLoadToken == token,
+                      Player.shared.currentSong?.key == song.key, !lines.isEmpty else { return }
+                if !self.lyrics.isEmpty { return }
+                self.rebuildLyrics(lines)
+                self.lyricIndex = -1
+                self.syncLyric(Player.shared.currentTime)
+            }
         }
     }
 

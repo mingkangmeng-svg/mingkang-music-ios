@@ -45,8 +45,10 @@ final class Player {
     private var artworkKey = ""
     private var artworkImage: UIImage?
     private var timeObs: Any?
-    private var lyricCache: (key: String, lines: [LyricLine])?
-    private var lyricInflight: (key: String, task: Task<[LyricLine], Never>)?
+    /// 多首歌的歌词内存缓存（最近播放过的歌切回来秒出）
+    private var lyricCache: [String: [LyricLine]] = [:]
+    private var lyricCacheOrder: [String] = []
+    private var lyricInflight: [String: Task<[LyricLine], Never>] = [:]
     /// 当前播放歌曲的歌词，用来把「正在唱的那一句」同步到锁屏 / AirPlay / 车机
     private var nowLyricLines: [LyricLine] = []
     private var nowLyricText = ""
@@ -626,18 +628,32 @@ final class Player {
 
     // MARK: - 歌词（播放页与锁屏 / AirPlay 共用同一份）
 
-    /// 同一首歌只请求一次歌词：播放页和锁屏同步同时要时共用同一个请求。
+    /// 同一首歌只请求一次歌词：播放页和锁屏同步同时要时共用同一个请求；
+    /// 偶发网络失败会在短时间内自动重试一次，成功结果按歌曲缓存（内存 + 磁盘）。
     func lyrics(for song: Song) async -> [LyricLine] {
         let key = song.key
-        if let c = lyricCache, c.key == key { return c.lines }
-        if let f = lyricInflight, f.key == key { return await f.task.value }
+        if let c = lyricCache[key] { return c }
+        if let t = lyricInflight[key] { return await t.value }
         let task = Task.detached { () -> [LyricLine] in
-            parseLrc(await Services.lyricForPlayback(song))
+            for attempt in 0..<2 {
+                let lines = parseLrc(await Services.lyricForPlayback(song))
+                if !lines.isEmpty { return lines }
+                if attempt == 0 { try? await Task.sleep(nanoseconds: 320_000_000) }
+            }
+            return []
         }
-        lyricInflight = (key, task)
+        lyricInflight[key] = task
         let lines = await task.value
-        if lyricInflight?.key == key { lyricInflight = nil }
-        if !lines.isEmpty { lyricCache = (key, lines) }
+        lyricInflight[key] = nil
+        if !lines.isEmpty {
+            lyricCache[key] = lines
+            lyricCacheOrder.removeAll { $0 == key }
+            lyricCacheOrder.append(key)
+            while lyricCacheOrder.count > 24 {
+                let old = lyricCacheOrder.removeFirst()
+                lyricCache.removeValue(forKey: old)
+            }
+        }
         return lines
     }
 

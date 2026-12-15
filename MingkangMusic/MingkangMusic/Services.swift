@@ -151,6 +151,38 @@ final class ImageLoader {
 
 // MARK: - Lyrics
 
+/// 歌词磁盘缓存：网络拉到的歌词按歌曲落盘，重进播放页 / 再次播放直接读取，弱网也能稳定出词。
+enum LyricCache {
+    static let dir: URL = {
+        let fm = FileManager.default
+        let c = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("MingkangMusic/Lyrics", isDirectory: true)
+        try? fm.createDirectory(at: c, withIntermediateDirectories: true)
+        return c
+    }()
+
+    static func url(for song: Song) -> URL {
+        let k = song.key
+            .replacingOccurrences(of: ":", with: "_")
+            .replacingOccurrences(of: "/", with: "_")
+        return dir.appendingPathComponent(k + ".lrc")
+    }
+
+    static func read(_ song: Song) -> String {
+        let u = url(for: song)
+        guard let text = try? String(contentsOf: u, encoding: .utf8),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
+        // 刷新访问时间，供 15 天自动清理参考
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: u.path)
+        return text
+    }
+
+    static func write(_ text: String, for song: Song) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        try? text.write(to: url(for: song), atomically: true, encoding: .utf8)
+    }
+}
+
 struct LyricLine {
     let ms: Int
     let text: String
@@ -360,8 +392,10 @@ enum Services {
 
     static func lyricText(for song: Song) async -> String {
         if song.source == 1 {
-            if let l = try? await BodianAPI.lyric(song.id) {
-                if !l.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return l }
+            // 波点接口内部已带重试；拿不到时换网易云同名版本
+            if let l = try? await BodianAPI.lyric(song.id),
+               !l.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return l
             }
             if let twin = await neteaseTwin(for: song) {
                 return await NeteaseAPI.lyric(id: twin.id, cookie: Store.shared.state.cookie)
@@ -371,14 +405,21 @@ enum Services {
         return await NeteaseAPI.lyric(id: song.id, cookie: Store.shared.state.cookie)
     }
 
-    /// Local lyric file first, network second.
+    /// 本地歌词文件 > 磁盘歌词缓存 > 网络；网络拿到的歌词顺手写进磁盘缓存。
     static func lyricForPlayback(_ song: Song) async -> String {
         if let lp = Store.shared.localLyricPath(for: song),
            let text = try? String(contentsOfFile: lp, encoding: .utf8),
            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return text
         }
-        return await lyricText(for: song)
+        let cached = LyricCache.read(song)
+        if !cached.isEmpty { return cached }
+        let text = await lyricText(for: song)
+        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            LyricCache.write(text, for: song)
+            return text
+        }
+        return ""
     }
 
     static func normalizeCoverURL(_ raw: String, size: Int) -> String {
