@@ -118,7 +118,7 @@ final class ImageLoader {
             return
         }
         if isNewTarget { view.image = nil }
-        view.loadTicket = subscribe(urlString, maxPixel: maxPixel, priority: URLSessionTaskHighPriority) {
+        view.loadTicket = subscribe(urlString, maxPixel: maxPixel, priority: URLSessionTask.highPriority) {
             [weak self, weak view] image in
             guard let self = self, let view = view,
                   view.loadKey == key, view.loadToken == token else { return }
@@ -199,7 +199,7 @@ final class ImageLoader {
     /// 提前下载并解码即将出现的列表封面；返回的 Ticket 可在滚远后取消预取订阅。
     @discardableResult
     func prefetch(_ urlString: String, maxPixel: CGFloat = 240) -> Ticket? {
-        subscribe(urlString, maxPixel: maxPixel, priority: URLSessionTaskLowPriority) { _ in }
+        subscribe(urlString, maxPixel: maxPixel, priority: URLSessionTask.lowPriority) { _ in }
     }
 
     /// 新封面出现时做一下淡入，减少列表 / 播放页换图时的突兀感。
