@@ -231,7 +231,7 @@ final class ImageLoader {
         rawLock.unlock()
         let result = await task.value
         rawLock.lock()
-        if rawInFlight[urlString] === task { rawInFlight[urlString] = nil }
+        rawInFlight[urlString] = nil
         rawLock.unlock()
         return result
     }
