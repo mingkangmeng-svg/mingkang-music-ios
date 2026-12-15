@@ -18,6 +18,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 /// Navigation controller with the system bar hidden; pushed pages bring their own back button,
 /// and the edge-swipe back gesture stays available.
 final class NavController: UINavigationController, UIGestureRecognizerDelegate, UINavigationControllerDelegate {
+    private let configuredScrollViews = NSHashTable<UIScrollView>.weakObjects()
+
     override func viewDidLoad() {
         super.viewDidLoad()
         setNavigationBarHidden(true, animated: false)
@@ -26,20 +28,52 @@ final class NavController: UINavigationController, UIGestureRecognizerDelegate, 
         interactivePopGestureRecognizer?.isEnabled = true
     }
 
-    /// 隐藏系统导航栏后，转场进行中再触发侧滑会卡死：推入动画期间先关掉手势，转场结束再打开。
-    override func pushViewController(_ viewController: UIViewController, animated: Bool) {
-        if animated { interactivePopGestureRecognizer?.isEnabled = false }
-        super.pushViewController(viewController, animated: animated)
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        syncPopGesture()
     }
 
+    /// 不再在 push 时粗暴把手势关掉：转场是否可开始交给 gestureRecognizerShouldBegin 判断，
+    /// 避免某些路径下 didShow 没及时回调导致侧滑永久失效。
     func navigationController(_ navigationController: UINavigationController, didShow viewController: UIViewController, animated: Bool) {
-        interactivePopGestureRecognizer?.isEnabled = navigationController.viewControllers.count > 1
+        syncPopGesture()
+        if navigationController.viewControllers.count > 1 {
+            yieldScrollGestures(in: viewController.view)
+        }
+    }
+
+    private func syncPopGesture() {
+        guard let g = interactivePopGestureRecognizer else { return }
+        // 只在非根页面开启；根页面交给主界面自己的页内返回手势
+        g.isEnabled = viewControllers.count > 1
+    }
+
+    /// 页面出现后，让它里面的滚动视图把左边缘手势优先让给系统侧滑返回。
+    /// 屏幕边缘上侧滑时返回手势优先；其余区域的上下滚动不受影响。
+    private func yieldScrollGestures(in view: UIView?) {
+        guard let view = view, let pop = interactivePopGestureRecognizer else { return }
+        for scroll in scrollViews(in: view) where !configuredScrollViews.contains(scroll) {
+            configuredScrollViews.add(scroll)
+            scroll.panGestureRecognizer.require(toFail: pop)
+        }
+    }
+
+    /// 只收集最外层的滚动视图（本身是滚动视图就不再往子视图找）。
+    private func scrollViews(in view: UIView) -> [UIScrollView] {
+        if let s = view as? UIScrollView { return [s] }
+        var result: [UIScrollView] = []
+        for sub in view.subviews {
+            result.append(contentsOf: scrollViews(in: sub))
+        }
+        return result
     }
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .darkContent }
     override var childForStatusBarStyle: UIViewController? { topViewController }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === interactivePopGestureRecognizer else { return true }
+        // 转场中（push / 已有侧滑）不再响应，防止导航栈卡死
         return viewControllers.count > 1 && transitionCoordinator == nil
     }
 }

@@ -753,25 +753,21 @@ final class MiniPlayerView: UIView {
     private let titleLabel = UILabel()
     private let artistLabel = UILabel()
     private let playButton = UIButton(type: .custom)
+    private let playIcon = AnimatedSymbolView()
     private let nextButton = UIButton(type: .custom)
     private let tapArea = TapView()
     private let glass = GlassBackground(interactive: false)
-    private let progressTrack = UIView()
-    private let progressFill = UIView()
-    private let fillGradient = CAGradientLayer()
-    private var progressRatio: CGFloat = 0
-    private var progressTimer: Timer?
     private var lastPlaying: Bool?
     private var lastKey = ""
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        // 玻璃底板：iOS 26+ 系统 Liquid Glass；低版本毛玻璃降级
+        // 玻璃底板：系统 Liquid Glass
         backgroundColor = .clear
         layer.cornerRadius = 24
         layer.cornerCurve = .continuous
         layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = LiquidGlass.available ? 0.14 : 0.10
+        layer.shadowOpacity = 0.14
         layer.shadowRadius = 16
         layer.shadowOffset = CGSize(width: 0, height: 8)
         layer.masksToBounds = false
@@ -810,6 +806,10 @@ final class MiniPlayerView: UIView {
             self?.onPlay?()
         }, for: .touchUpInside)
         addSubview(playButton)
+        playIcon.frame = playButton.bounds
+        playIcon.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        playIcon.tintColor = .inkStrong
+        playButton.addSubview(playIcon)
 
         nextButton.tintColor = .inkStrong
         nextButton.setImage(symbolImage("forward.end.fill", pointSize: 22, weight: .bold), for: .normal)
@@ -821,27 +821,9 @@ final class MiniPlayerView: UIView {
         playButton.addSpringPress(scale: 0.86)
         nextButton.addSpringPress(scale: 0.86)
 
-        // 底部细进度条：播放时持续刷新
-        progressTrack.backgroundColor = UIColor(hex: 0x000000, alpha: 0.08)
-        progressTrack.layer.cornerRadius = 1.25
-        progressTrack.isUserInteractionEnabled = false
-        addSubview(progressTrack)
-        fillGradient.colors = [UIColor.accentSoft.cgColor, UIColor.accent.cgColor]
-        fillGradient.startPoint = CGPoint(x: 0, y: 0.5)
-        fillGradient.endPoint = CGPoint(x: 1, y: 0.5)
-        progressFill.layer.addSublayer(fillGradient)
-        progressFill.layer.cornerRadius = 1.25
-        progressFill.layer.masksToBounds = true
-        progressFill.isUserInteractionEnabled = false
-        progressTrack.addSubview(progressFill)
-
         refresh()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:)") }
-
-    deinit {
-        progressTimer?.invalidate()
-    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -853,46 +835,12 @@ final class MiniPlayerView: UIView {
         let playW: CGFloat = 48
         nextButton.frame = CGRect(x: w - 10 - nextW, y: 0, width: nextW, height: h)
         playButton.frame = CGRect(x: w - 10 - nextW - playW, y: 0, width: playW, height: h)
+        playIcon.frame = playButton.bounds
         let textX: CGFloat = 66
         let textW = max(0, playButton.frame.minX - textX - 4)
-        titleLabel.frame = CGRect(x: textX, y: 11, width: textW, height: 20)
-        artistLabel.frame = CGRect(x: textX, y: 32, width: textW, height: 16)
+        titleLabel.frame = CGRect(x: textX, y: 12, width: textW, height: 20)
+        artistLabel.frame = CGRect(x: textX, y: 33, width: textW, height: 16)
         tapArea.frame = CGRect(x: 0, y: 0, width: playButton.frame.minX, height: h)
-        progressTrack.frame = CGRect(x: 18, y: h - 6.5, width: max(0, w - 36), height: 2.5)
-        layoutProgress()
-    }
-
-    private func layoutProgress() {
-        let maxW = progressTrack.bounds.width
-        let hgt = progressTrack.bounds.height
-        progressFill.frame = CGRect(x: 0, y: 0, width: max(0, maxW * progressRatio), height: hgt)
-        fillGradient.frame = progressFill.bounds
-        progressFill.isHidden = progressRatio <= 0.001
-    }
-
-    private func setProgress(_ ratio: CGFloat) {
-        progressRatio = max(0, min(1, ratio))
-        layoutProgress()
-    }
-
-    private func startProgressTimer() {
-        guard progressTimer == nil else { return }
-        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
-            self?.updateProgress()
-        }
-        RunLoop.main.add(t, forMode: .common)
-        progressTimer = t
-    }
-
-    private func stopProgressTimer() {
-        progressTimer?.invalidate()
-        progressTimer = nil
-    }
-
-    private func updateProgress() {
-        let p = Player.shared
-        let d = p.duration
-        setProgress(d > 0 ? CGFloat(p.currentTime / d) : 0)
     }
 
     private func setCoverBreathing(_ on: Bool) {
@@ -918,9 +866,7 @@ final class MiniPlayerView: UIView {
             titleLabel.text = "未播放"
             artistLabel.text = "点一首歌开始听"
             cover.image = nil
-            playButton.setImage(symbolImage("play.circle.fill", pointSize: 36, weight: .bold), for: .normal)
-            setProgress(0)
-            stopProgressTimer()
+            playIcon.setSymbol("play.circle.fill", pointSize: 36, weight: .bold, tint: .inkStrong, animated: false)
             setCoverBreathing(false)
             return
         }
@@ -931,34 +877,38 @@ final class MiniPlayerView: UIView {
             lastKey = song.key
             let artist = song.artist.isEmpty ? "未知歌手" : song.artist
             if animate {
-                UIView.transition(with: titleLabel, duration: 0.28, options: [.transitionCrossDissolve, .allowUserInteraction]) {
-                    self.titleLabel.text = song.name
+                crossFadeText(titleLabel, text: song.name)
+                crossFadeText(artistLabel, text: artist)
+                cover.alpha = 0.15
+                UIView.animate(withDuration: 0.3, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+                    self.cover.alpha = 1
                 }
-                UIView.transition(with: artistLabel, duration: 0.28, options: [.transitionCrossDissolve, .allowUserInteraction]) {
-                    self.artistLabel.text = artist
-                }
-                Services.loadCover(for: song, into: cover, size: 120)
             } else {
                 titleLabel.text = song.name
                 artistLabel.text = artist
-                Services.loadCover(for: song, into: cover, size: 120)
             }
+            Services.loadCover(for: song, into: cover, size: 120)
         }
-        let img = symbolImage(playing ? "pause.circle.fill" : "play.circle.fill", pointSize: 36, weight: .bold)
-        if let last = lastPlaying, last != playing {
-            UIView.transition(with: playButton, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction],
-                              animations: { self.playButton.setImage(img, for: .normal) })
-        } else if lastPlaying != playing {
-            playButton.setImage(img, for: .normal)
-        }
+        let changed = lastPlaying != nil && lastPlaying != playing
+        playIcon.setSymbol(playing ? "pause.circle.fill" : "play.circle.fill", pointSize: 36, weight: .bold,
+                           tint: .inkStrong, animated: changed)
         lastPlaying = playing
-        if playing {
-            startProgressTimer()
-        } else {
-            stopProgressTimer()
-            updateProgress()
-        }
         setCoverBreathing(playing)
+    }
+
+    /// 文字淡出淡入，同时轻微上浮
+    private func crossFadeText(_ label: UILabel, text: String) {
+        guard label.text != text else { return }
+        UIView.transition(with: label, duration: 0.26, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+            label.text = text
+        }
+        label.alpha = 0.35
+        label.transform = CGAffineTransform(translationX: 0, y: 5)
+        UIView.animate(withDuration: 0.36, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.4,
+                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+            label.alpha = 1
+            label.transform = .identity
+        }
     }
 }
 
@@ -1058,15 +1008,8 @@ final class TabBarView: UIView, UIGestureRecognizerDelegate {
         backgroundColor = .clear
         clipsToBounds = false
 
-        // 玻璃材质：iOS 26+ 用系统 Liquid Glass；低版本退回毛玻璃 + 半透明白 + 描边
-        if LiquidGlass.available, let eff = LiquidGlass.effect(interactive: true) {
-            glassView.effect = eff
-        } else {
-            glassView.effect = UIBlurEffect(style: .systemThinMaterialLight)
-            glassView.contentView.backgroundColor = UIColor(hex: 0xFFFFFF, alpha: 0.58)
-            glassView.layer.borderWidth = 0.8
-            glassView.layer.borderColor = UIColor(hex: 0xFFFFFF, alpha: 0.8).cgColor
-        }
+        // 玻璃材质：系统 Liquid Glass（可交互，拿到触摸有按压高光）
+        glassView.effect = LiquidGlass.effect(interactive: true)
         // 保留交互开关，UIGlassEffect(isInteractive) 需要拿到触摸才有按压高光反馈；
         // 按钮在它上层，点击仍由按钮接收，拖动由 TabBarView 的手势统一处理。
         glassView.isUserInteractionEnabled = true
@@ -1075,11 +1018,11 @@ final class TabBarView: UIView, UIGestureRecognizerDelegate {
         addSubview(glassView)
 
         layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = LiquidGlass.available ? 0.16 : 0.12
+        layer.shadowOpacity = 0.16
         layer.shadowRadius = 16
         layer.shadowOffset = CGSize(width: 0, height: 8)
 
-        // 选中镜片：iOS 26+ 是一块带主色 tint 的玻璃，低版本是主色半透明胶囊
+        // 选中镜片：一块带主色 tint 的玻璃
         indicator.isUserInteractionEnabled = false
         indicator.layer.cornerCurve = .continuous
         indicator.layer.shadowColor = UIColor.accent.cgColor
@@ -1087,20 +1030,13 @@ final class TabBarView: UIView, UIGestureRecognizerDelegate {
         indicator.layer.shadowRadius = 10
         indicator.layer.shadowOffset = CGSize(width: 0, height: 4)
         indicator.layer.masksToBounds = false
-        if LiquidGlass.available,
-           let lens = LiquidGlass.effect(interactive: false, tint: UIColor.accent.withAlphaComponent(0.16)) {
-            let lv = UIVisualEffectView(effect: lens)
-            lv.isUserInteractionEnabled = false
-            lv.clipsToBounds = true
-            lv.layer.cornerCurve = .continuous
-            indicator.addSubview(lv)
-            lensGlass = lv
-            indicator.backgroundColor = .clear
-        } else {
-            indicator.backgroundColor = UIColor.accent.withAlphaComponent(0.12)
-            indicator.layer.borderWidth = 1
-            indicator.layer.borderColor = UIColor(hex: 0xFFFFFF, alpha: 0.55).cgColor
-        }
+        let lens = UIVisualEffectView(effect: LiquidGlass.effect(interactive: false, tint: UIColor.accent.withAlphaComponent(0.16)))
+        lens.isUserInteractionEnabled = false
+        lens.clipsToBounds = true
+        lens.layer.cornerCurve = .continuous
+        indicator.addSubview(lens)
+        lensGlass = lens
+        indicator.backgroundColor = .clear
         addSubview(indicator)
 
         for (i, t) in titles.enumerated() {

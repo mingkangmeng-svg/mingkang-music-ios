@@ -51,7 +51,7 @@ final class ImageLoader {
         let isNewTarget = view.loadKey != urlString
         view.loadKey = urlString
         if let hit = cache.object(forKey: urlString as NSString) {
-            view.image = hit
+            applyImage(hit, to: view, fade: isNewTarget)
             completion?(true)
             return
         }
@@ -81,10 +81,21 @@ final class ImageLoader {
             self?.cache.setObject(decoded, forKey: urlString as NSString, cost: cost)
             DispatchQueue.main.async {
                 guard view.loadKey == urlString else { return }
-                view.image = decoded
+                self?.applyImage(decoded, to: view, fade: true)
                 completion?(true)
             }
         }.resume()
+    }
+
+    /// 新封面出现时做一下淡入，减少列表 / 播放页换图时的突兀感。
+    private func applyImage(_ image: UIImage, to view: UIImageView, fade: Bool) {
+        guard fade, view.window != nil, UIView.areAnimationsEnabled else {
+            view.image = image
+            return
+        }
+        UIView.transition(with: view, duration: 0.24, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+            view.image = image
+        }
     }
 
     func loadFile(_ path: String, into view: UIImageView, completion: ((Bool) -> Void)? = nil) {
@@ -97,7 +108,7 @@ final class ImageLoader {
         let isNewTarget = view.loadKey != key
         view.loadKey = key
         if let hit = cache.object(forKey: key as NSString) {
-            view.image = hit
+            applyImage(hit, to: view, fade: isNewTarget)
             completion?(true)
             return
         }
@@ -118,7 +129,7 @@ final class ImageLoader {
             self?.cache.setObject(decoded, forKey: key as NSString, cost: cost)
             DispatchQueue.main.async {
                 guard view.loadKey == key else { return }
-                view.image = decoded
+                self?.applyImage(decoded, to: view, fade: true)
                 completion?(true)
             }
         }

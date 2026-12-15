@@ -102,7 +102,6 @@ func mkSpacer(_ h: CGFloat) -> UIView {
 class BasePageViewController: UIViewController {
     let scrollView = UIScrollView()
     let stack = UIStackView()
-    private let ambient = AmbientBackgroundView()
     private var widthConstraint: NSLayoutConstraint!
     private var topConstraint: NSLayoutConstraint!
     private var hasAppeared = false
@@ -111,10 +110,6 @@ class BasePageViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .page
         navigationItem.hidesBackButton = true
-
-        ambient.frame = view.bounds
-        ambient.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        view.addSubview(ambient)
 
         scrollView.alwaysBounceVertical = true
         scrollView.showsVerticalScrollIndicator = false
@@ -166,13 +161,13 @@ class BasePageViewController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        ambient.frame = view.bounds
         let landscape = view.bounds.width > view.bounds.height
         let safeTop = view.safeAreaInsets.top
         let safeBottom = view.safeAreaInsets.bottom
         let w = view.bounds.width
         widthConstraint.constant = landscape ? min(w - 32, 760) : max(100, w - 44)
-        topConstraint.constant = landscape ? max(30, safeTop + 8) : max(34, safeTop + 10)
+        // 返回按钮整体往上提一点，贴近状态栏
+        topConstraint.constant = landscape ? max(18, safeTop + 2) : max(20, safeTop + 2)
         scrollView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: safeBottom + 24, right: 0)
         scrollView.verticalScrollIndicatorInsets.bottom = safeBottom
     }

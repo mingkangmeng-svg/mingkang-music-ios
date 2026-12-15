@@ -47,78 +47,6 @@ extension UIView {
     }
 }
 
-/// 页面底层的柔光背景：两团随标签/页面变化的渐变光晕，切换时平滑过渡。
-final class AmbientBackgroundView: UIView {
-    private let blobA = CAGradientLayer()
-    private let blobB = CAGradientLayer()
-    private let topTint = CAGradientLayer()
-    private var currentTint: UIColor = .accent
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .page
-        isUserInteractionEnabled = false
-        for l in [blobA, blobB] {
-            l.type = .radial
-            l.startPoint = CGPoint(x: 0.5, y: 0.5)
-            l.endPoint = CGPoint(x: 1.0, y: 1.0)
-            l.locations = [0, 0.55, 1]
-            layer.addSublayer(l)
-        }
-        topTint.startPoint = CGPoint(x: 0.5, y: 0)
-        topTint.endPoint = CGPoint(x: 0.5, y: 1)
-        topTint.locations = [0, 0.35, 1]
-        layer.addSublayer(topTint)
-        applyTint(.accent, animated: false)
-    }
-    required init?(coder: NSCoder) { fatalError("init(coder:)") }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let w = bounds.width, h = bounds.height
-        guard w > 0, h > 0 else { return }
-        let d = max(w, h) * 0.85
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        blobA.frame = CGRect(x: -d * 0.42, y: -d * 0.30, width: d, height: d)
-        blobB.frame = CGRect(x: w - d * 0.62, y: h * 0.22, width: d * 0.9, height: d * 0.9)
-        topTint.frame = CGRect(x: 0, y: 0, width: w, height: min(h * 0.42, 360))
-        CATransaction.commit()
-    }
-
-    func setTint(_ tint: UIColor, animated: Bool = true) {
-        if animated && tint == currentTint { return }
-        currentTint = tint
-        applyTint(tint, animated: animated)
-    }
-
-    private func applyTint(_ tint: UIColor, animated: Bool) {
-        let a = [tint.withAlphaComponent(0.16).cgColor, tint.withAlphaComponent(0.05).cgColor, UIColor.clear.cgColor]
-        let b = [tint.withAlphaComponent(0.11).cgColor, tint.withAlphaComponent(0.035).cgColor, UIColor.clear.cgColor]
-        let t = [tint.withAlphaComponent(0.10).cgColor, tint.withAlphaComponent(0.03).cgColor, UIColor.clear.cgColor]
-        update(blobA, a, animated: animated)
-        update(blobB, b, animated: animated)
-        update(topTint, t, animated: animated)
-    }
-
-    private func update(_ layer: CAGradientLayer, _ colors: [CGColor], animated: Bool) {
-        if animated, let old = layer.colors {
-            let anim = CABasicAnimation(keyPath: "colors")
-            anim.fromValue = old
-            anim.toValue = colors
-            anim.duration = 0.55
-            anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            layer.colors = colors
-            layer.add(anim, forKey: "tint")
-        } else {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            layer.colors = colors
-            CATransaction.commit()
-        }
-    }
-}
-
 func mkLabel(_ text: String = "", size: CGFloat, weight: UIFont.Weight = .regular,
              color: UIColor = .ink, lines: Int = 1) -> UILabel {
     let l = UILabel()
@@ -163,18 +91,10 @@ func symbolImage(_ name: String, pointSize: CGFloat, weight: UIImage.SymbolWeigh
     UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight))
 }
 
-/// 通用玻璃底板：iOS 26+ 用系统 Liquid Glass，低版本退回毛玻璃 + 半透明底 + 描边。
+/// 通用玻璃底板：直接使用 iOS 26 的 Liquid Glass。
 final class GlassBackground: UIVisualEffectView {
-    init(interactive: Bool = false, tint: UIColor? = nil, dark: Bool = false) {
-        super.init(effect: nil)
-        if LiquidGlass.available, let eff = LiquidGlass.effect(interactive: interactive, tint: tint) {
-            effect = eff
-        } else {
-            effect = UIBlurEffect(style: dark ? .systemThinMaterialDark : .systemThinMaterialLight)
-            contentView.backgroundColor = dark ? UIColor(hex: 0x000000, alpha: 0.28) : UIColor(hex: 0xFFFFFF, alpha: 0.58)
-            layer.borderWidth = 0.8
-            layer.borderColor = (dark ? UIColor(hex: 0xFFFFFF, alpha: 0.14) : UIColor(hex: 0xFFFFFF, alpha: 0.8)).cgColor
-        }
+    init(interactive: Bool = false, tint: UIColor? = nil) {
+        super.init(effect: LiquidGlass.effect(interactive: interactive, tint: tint))
         clipsToBounds = true
         layer.cornerCurve = .continuous
     }
@@ -197,6 +117,74 @@ extension UIControl {
                 }
             }, for: e)
         }
+    }
+}
+
+/// 图标切换视图：播放/暂停这类状态图标换图时，
+/// 旧图标缩小旋转淡出、新图标带弹簧弹入，避免生硬的原地替换。
+final class AnimatedSymbolView: UIImageView {
+    private var symbolName = ""
+    private var pointSize: CGFloat = 20
+    private var fontWeight: UIImage.SymbolWeight = .semibold
+
+    init() {
+        super.init(frame: .zero)
+        contentMode = .center
+        isUserInteractionEnabled = false
+        clipsToBounds = false
+        alpha = 1
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:)") }
+
+    func setSymbol(_ name: String, pointSize: CGFloat, weight: UIImage.SymbolWeight = .semibold,
+                   tint: UIColor, animated: Bool) {
+        self.pointSize = pointSize
+        self.fontWeight = weight
+        let newImage = symbolImage(name, pointSize: pointSize, weight: weight)
+        let shouldAnimate = animated && window != nil && self.image != nil && name != symbolName
+        if !shouldAnimate {
+            symbolName = name
+            tintColor = tint
+            image = newImage
+            return
+        }
+        symbolName = name
+
+        layer.removeAllAnimations()
+        alpha = 1
+        transform = .identity
+
+        let old = UIImageView(image: image)
+        old.tintColor = tintColor
+        old.contentMode = .center
+        old.frame = bounds
+        old.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(old)
+
+        image = newImage
+        tintColor = tint
+        // 新图标略微回弹放大，旧图标缩放旋转着退场
+        transform = CGAffineTransform(scaleX: 0.56, y: 0.56).rotated(by: -0.42)
+        alpha = 0
+        UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.62, initialSpringVelocity: 0.7,
+                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.transform = .identity
+            self.alpha = 1
+            old.transform = CGAffineTransform(scaleX: 0.56, y: 0.56).rotated(by: 0.42)
+            old.alpha = 0
+        } completion: { _ in
+            old.removeFromSuperview()
+        }
+    }
+
+    /// 切换到同尺寸配置的静态图标（不带动画）。
+    func resetSymbol(_ name: String, tint: UIColor) {
+        symbolName = name
+        layer.removeAllAnimations()
+        alpha = 1
+        transform = .identity
+        tintColor = tint
+        image = symbolImage(name, pointSize: pointSize, weight: fontWeight)
     }
 }
 
@@ -255,28 +243,19 @@ func mkKeyWindow() -> UIWindow? {
     return scenes.first?.windows.first ?? UIApplication.shared.windows.first
 }
 
-/// iOS 26 起的 Liquid Glass 兼容层。
-/// 运行时按类名取 `UIGlassEffect`：部署目标还是 iOS 14，老版本 Xcode SDK 也能正常编译，
-/// 真机 iOS 26+ 自动用上系统玻璃材质，低版本走下面的毛玻璃降级。
+/// iOS 26 Liquid Glass：直接使用系统 `UIGlassEffect`。
 enum LiquidGlass {
-    static let available: Bool = {
-        if #available(iOS 26.0, *) {
-            return NSClassFromString("UIGlassEffect") != nil
-        }
-        return false
-    }()
-
     /// 生成一块玻璃效果。`interactive` 打开后会有按压高光、跟随手指的液态反馈。
-    static func effect(interactive: Bool = false, tint: UIColor? = nil) -> UIVisualEffect? {
-        guard #available(iOS 26.0, *),
-              let cls = NSClassFromString("UIGlassEffect") as? NSObject.Type else { return nil }
+    static func effect(interactive: Bool = false, tint: UIColor? = nil) -> UIVisualEffect {
+        guard let cls = NSClassFromString("UIGlassEffect") as? NSObject.Type else {
+            return UIBlurEffect(style: .systemThinMaterialLight)
+        }
         let obj = cls.init()
         if interactive { set(obj, selector: "setInteractive:", key: "interactive", value: true) }
         if let tint = tint { set(obj, selector: "setTintColor:", key: "tintColor", value: tint) }
-        return obj as? UIVisualEffect
+        return (obj as? UIVisualEffect) ?? UIBlurEffect(style: .systemThinMaterialLight)
     }
 
-    /// 先确认 setter 存在再用 KVC 赋值，避免系统版本差异导致崩溃。
     private static func set(_ obj: NSObject, selector: String, key: String, value: Any) {
         guard obj.responds(to: NSSelectorFromString(selector)) else { return }
         obj.setValue(value, forKey: key)
@@ -293,11 +272,10 @@ enum Toast {
     private static func render(_ msg: String) {
         guard let window = mkKeyWindow() else { return }
         window.viewWithTag(tag)?.removeFromSuperview()
-        let useGlass = LiquidGlass.available
         let l = UILabel()
         l.text = msg
         l.font = .systemFont(ofSize: 13, weight: .medium)
-        l.textColor = useGlass ? .ink : .white
+        l.textColor = .ink
         l.numberOfLines = 0
         l.textAlignment = .center
         let maxW = window.bounds.width * 0.8
@@ -306,7 +284,7 @@ enum Toast {
         let h = size.height + 20
         // 浮在「悬浮 Dock + 迷你播放器」上方，避免被挡住
         let bottomGap = max(0, window.safeAreaInsets.bottom - 8) + 6 + 62 + 10 + 62 + 14
-        let glass = GlassBackground(interactive: false, dark: true)
+        let glass = GlassBackground(interactive: false)
         glass.tag = tag
         glass.frame = CGRect(x: (window.bounds.width - w) / 2,
                              y: max(60, window.bounds.height - bottomGap - h),

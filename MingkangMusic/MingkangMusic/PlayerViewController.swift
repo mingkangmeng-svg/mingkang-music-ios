@@ -3,44 +3,93 @@ import CoreImage
 
 // MARK: - small custom views
 
+/// 封面 / 歌词分页指示器：两个固定小圆点 + 一块滑动的白色胶囊。
+/// 切换时胶囊以弹簧滑过去，途中带一点横向拉伸回弹；点击可来回切换。
 final class DotsView: UIView {
+    var onSelect: ((Int) -> Void)?
     var page = 0 {
         didSet {
             guard oldValue != page else { return }
-            setNeedsLayout()
-            UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.6,
-                           options: [.allowUserInteraction, .beginFromCurrentState]) {
-                self.layoutIfNeeded()
-            }
+            animateThumb(from: oldValue, to: page)
         }
     }
     private let d0 = UIView()
     private let d1 = UIView()
+    private let thumb = UIView()
+    private var slotCenters: [CGPoint] = [.zero, .zero]
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        backgroundColor = .clear
         for d in [d0, d1] {
-            d.backgroundColor = UIColor.white.withAlphaComponent(0.32)
+            d.backgroundColor = UIColor.white.withAlphaComponent(0.30)
             d.layer.cornerRadius = 3
             d.layer.cornerCurve = .continuous
+            d.isUserInteractionEnabled = false
             addSubview(d)
         }
-        d0.backgroundColor = .white
+        thumb.backgroundColor = .white
+        thumb.layer.cornerRadius = 3
+        thumb.layer.cornerCurve = .continuous
+        thumb.layer.shadowColor = UIColor.white.cgColor
+        thumb.layer.shadowOpacity = 0.4
+        thumb.layer.shadowRadius = 6
+        thumb.layer.shadowOffset = .zero
+        thumb.isUserInteractionEnabled = false
+        addSubview(thumb)
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
     }
     required init?(coder: NSCoder) { fatalError("init(coder:)") }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        // 扩大点击热区，方便手指命中
+        bounds.insetBy(dx: -22, dy: -18).contains(point)
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         let h: CGFloat = 6
         let y = (bounds.height - h) / 2
-        let w0: CGFloat = page == 0 ? 20 : 6
-        let w1: CGFloat = page == 1 ? 20 : 6
-        let total = w0 + 6 + w1
-        let x0 = (bounds.width - total) / 2
-        d0.frame = CGRect(x: x0, y: y, width: w0, height: h)
-        d1.frame = CGRect(x: x0 + w0 + 6, y: y, width: w1, height: h)
-        d0.backgroundColor = page == 0 ? .white : UIColor.white.withAlphaComponent(0.32)
-        d1.backgroundColor = page == 1 ? .white : UIColor.white.withAlphaComponent(0.32)
+        let mid = bounds.width / 2
+        let c0 = CGPoint(x: mid - 13, y: bounds.height / 2)
+        let c1 = CGPoint(x: mid + 13, y: bounds.height / 2)
+        slotCenters = [c0, c1]
+        d0.frame = CGRect(x: c0.x - 3, y: y, width: 6, height: h)
+        d1.frame = CGRect(x: c1.x - 3, y: y, width: 6, height: h)
+        thumb.bounds = CGRect(x: 0, y: 0, width: 20, height: h)
+        thumb.center = slotCenters[min(1, max(0, page))]
+        thumb.layer.cornerRadius = h / 2
+        // 选中点被滑块盖住，另一个保持常亮
+        d0.alpha = page == 0 ? 0 : 1
+        d1.alpha = page == 1 ? 0 : 1
+    }
+
+    private func animateThumb(from old: Int, to new: Int) {
+        guard slotCenters.count == 2, bounds.width > 0 else {
+            setNeedsLayout()
+            return
+        }
+        let target = slotCenters[min(1, max(0, new))]
+        thumb.layer.removeAnimation(forKey: "slide")
+        let stretch = CAKeyframeAnimation(keyPath: "transform.scale.x")
+        stretch.values = [1.0, 1.42, 0.94, 1.0]
+        stretch.keyTimes = [0, 0.42, 0.78, 1]
+        stretch.duration = 0.46
+        stretch.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        thumb.layer.add(stretch, forKey: "slide")
+        UIView.animate(withDuration: 0.48, delay: 0, usingSpringWithDamping: 0.74, initialSpringVelocity: 0.4,
+                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.thumb.center = target
+        }
+        UIView.animate(withDuration: 0.24, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.d0.alpha = new == 0 ? 0 : 1
+            self.d1.alpha = new == 1 ? 0 : 1
+        }
+        Haptic.light()
+    }
+
+    @objc private func tapped() {
+        onSelect?(page == 0 ? 1 : 0)
     }
 }
 
@@ -355,6 +404,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     private let allLabel = UILabel()
     private let prevButton = UIButton(type: .custom)
     private let playButton = UIButton(type: .custom)
+    private let playIcon = AnimatedSymbolView()
     private let nextButton = UIButton(type: .custom)
 
     private var lyrics: [LyricLine] = []
@@ -472,7 +522,11 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         edgeBack.edges = .left
         view.addGestureRecognizer(edgeBack)
         swipeR.require(toFail: edgeBack)
+        // 歌词滚动、封面下拉关闭都不能抢走左边缘的侧滑返回
+        lyricScroll.panGestureRecognizer.require(toFail: edgeBack)
+        pan.require(toFail: edgeBack)
 
+        dots.onSelect = { [weak self] target in self?.showPage(target) }
         view.addSubview(dots)
 
         nameLabel.font = .systemFont(ofSize: 22, weight: .bold)
@@ -525,7 +579,11 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         playButton.layer.shadowOpacity = 0.32
         playButton.layer.shadowRadius = 18
         playButton.layer.shadowOffset = .zero
-        playButton.setImage(symbolImage("play.fill", pointSize: 26, weight: .bold), for: .normal)
+        playButton.setImage(nil, for: .normal)
+        playIcon.frame = playButton.bounds
+        playIcon.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        playIcon.tintColor = .ink
+        playButton.addSubview(playIcon)
         playButton.addAction(UIAction { [weak self] _ in
             Player.shared.toggle()
             self?.refreshFromPlayer()
@@ -660,6 +718,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             playButton.layer.cornerRadius = 36
         }
         dots.page = page
+        playIcon.frame = playButton.bounds
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         lyricMask.frame = lyricPage.bounds
@@ -688,25 +747,78 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             updateSong(song)
         }
         let playing = Player.shared.isActive
-        let img = playing ? symbolImage("pause.fill", pointSize: 26, weight: .bold) : symbolImage("play.fill", pointSize: 26, weight: .bold)
-        if let last = lastPlayingState, last != playing {
-            UIView.transition(with: playButton, duration: 0.18, options: [.transitionCrossDissolve, .allowUserInteraction]) {
-                self.playButton.setImage(img, for: .normal)
-            }
-        } else if lastPlayingState == nil || lastPlayingState != playing {
-            playButton.setImage(img, for: .normal)
+        let isFirst = (lastPlayingState == nil)
+        let stateChanged = !isFirst && lastPlayingState != playing
+        let symbol = playing ? "pause.fill" : "play.fill"
+        playIcon.setSymbol(symbol, pointSize: 26, weight: .bold, tint: .ink, animated: stateChanged)
+        if stateChanged {
+            pulsePlayRing()
+            animatePlayGlow(playing: playing)
+            Haptic.light()
+        } else if isFirst {
+            // 首次进入直接落位，避免一打开就播一段动画
+            playButton.layer.removeAnimation(forKey: "glowOpacity")
+            playButton.layer.removeAnimation(forKey: "glowRadius")
+            playButton.layer.shadowOpacity = playing ? 0.45 : 0.2
+            playButton.layer.shadowRadius = playing ? 20 : 14
         }
         lastPlayingState = playing
         // 播放时封面弹起、暂停时收缩，用弹簧动画更有液态感
-        UIView.animate(withDuration: 0.55, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.5,
-                       options: [.allowUserInteraction, .beginFromCurrentState]) {
-            // 缩放整张卡片（封面 + 底板 + 阴影一起缩），否则暂停时封面缩小、露出一圈深色底板
-            self.coverPage.wrap.transform = playing ? .identity : CGAffineTransform(scaleX: 0.88, y: 0.88)
+        let coverTransform: CGAffineTransform = playing ? .identity : CGAffineTransform(scaleX: 0.88, y: 0.88)
+        if isFirst || window == nil {
+            coverPage.wrap.transform = coverTransform
+        } else {
+            UIView.animate(withDuration: 0.55, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.5,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) {
+                // 缩放整张卡片（封面 + 底板 + 阴影一起缩），否则暂停时封面缩小、露出一圈深色底板
+                self.coverPage.wrap.transform = coverTransform
+            }
         }
         setCoverBreathing(playing)
-        // 播放时主按钮柔光更亮，暂停时收一点
-        playButton.layer.shadowOpacity = playing ? 0.42 : 0.2
         if let song = song { refreshFav(song) }
+    }
+
+    /// 播放 / 暂停状态切换时，主按钮外圈扩散一圈柔光
+    private func pulsePlayRing() {
+        let side = min(playButton.bounds.width, playButton.bounds.height)
+        guard side > 0 else { return }
+        let ring = UIView(frame: playButton.bounds)
+        ring.isUserInteractionEnabled = false
+        ring.backgroundColor = .clear
+        ring.layer.borderWidth = 2
+        ring.layer.borderColor = UIColor.white.withAlphaComponent(0.85).cgColor
+        ring.layer.cornerRadius = side / 2
+        ring.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        playButton.insertSubview(ring, at: 0)
+        ring.alpha = 0.5
+        ring.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+        UIView.animate(withDuration: 0.55, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            ring.transform = CGAffineTransform(scaleX: 1.4, y: 1.4)
+            ring.alpha = 0
+        } completion: { _ in
+            ring.removeFromSuperview()
+        }
+    }
+
+    /// 主按钮柔光随播放状态平滑变化（layer 的阴影不会跟着 UIView.animate 动，需要显式补动画）
+    private func animatePlayGlow(playing: Bool) {
+        let targetOpacity: Float = playing ? 0.45 : 0.2
+        let targetRadius: CGFloat = playing ? 20 : 14
+        let layer = playButton.layer
+        let opacity = CABasicAnimation(keyPath: "shadowOpacity")
+        opacity.fromValue = layer.shadowOpacity
+        opacity.toValue = targetOpacity
+        let radius = CABasicAnimation(keyPath: "shadowRadius")
+        radius.fromValue = layer.shadowRadius
+        radius.toValue = targetRadius
+        for a in [opacity, radius] {
+            a.duration = 0.45
+            a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        }
+        layer.add(opacity, forKey: "glowOpacity")
+        layer.add(radius, forKey: "glowRadius")
+        layer.shadowOpacity = targetOpacity
+        layer.shadowRadius = targetRadius
     }
 
     /// 播放时封面缓慢呼吸起伏
@@ -1045,15 +1157,18 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             outgoing.alpha = 1
             outgoing.transform = .identity
         } else {
+            // 横向滑动切换：封面 → 歌词向左滑入，歌词 → 封面向右滑入，带一点视差
+            let dir: CGFloat = fromCover ? -1 : 1
+            let shift: CGFloat = min(72, max(36, pager.bounds.width * 0.16))
             incoming.isHidden = false
             incoming.alpha = 0
-            incoming.transform = CGAffineTransform(translationX: 0, y: fromCover ? 28 : -28)
-            UIView.animate(withDuration: 0.44, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.5,
+            incoming.transform = CGAffineTransform(translationX: -dir * shift, y: 0)
+            UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0.55,
                            options: [.allowUserInteraction, .beginFromCurrentState]) {
                 incoming.alpha = 1
                 incoming.transform = .identity
                 outgoing.alpha = 0
-                outgoing.transform = CGAffineTransform(translationX: 0, y: showCover ? 24 : -24)
+                outgoing.transform = CGAffineTransform(translationX: dir * shift, y: 0)
             } completion: { _ in
                 outgoing.isHidden = true
                 outgoing.alpha = 1
@@ -1072,32 +1187,67 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     @objc private func coverPanned(_ g: UIPanGestureRecognizer) {
         let translation = g.translation(in: view)
         switch g.state {
+        case .began:
+            view.layer.cornerCurve = .continuous
+            view.layer.masksToBounds = true
+            view.layer.shadowColor = UIColor.black.cgColor
+            view.layer.shadowOffset = CGSize(width: 0, height: 8)
         case .changed:
             if translation.y > 0 {
-                view.transform = CGAffineTransform(translationX: 0, y: translation.y)
-                view.alpha = 1 - min(0.45, translation.y / (view.bounds.height * 1.2))
+                let dy = translation.y
+                let p = min(1, dy / max(1, view.bounds.height * 0.7))
+                view.transform = CGAffineTransform(translationX: 0, y: dy)
+                view.alpha = 1 - min(0.45, dy / (view.bounds.height * 1.2))
+                view.layer.cornerRadius = 30 * min(1, p * 2)
+                view.layer.shadowOpacity = Float(0.25 * p)
             }
         case .ended, .cancelled:
             let dy = translation.y
             let vy = g.velocity(in: view).y
+            let vx = g.velocity(in: view).x
+            // 封面页向左轻扫也能翻到歌词页，和点击封面、点指示器保持一致的动效
+            if abs(translation.x) > abs(dy), (translation.x < -60 || vx < -650) {
+                if view.transform != .identity {
+                    UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.2,
+                                   options: [.allowUserInteraction, .beginFromCurrentState]) {
+                        self.view.transform = .identity
+                        self.view.alpha = 1
+                        self.view.layer.cornerRadius = 0
+                        self.view.layer.shadowOpacity = 0
+                    } completion: { _ in
+                        self.view.layer.masksToBounds = false
+                    }
+                }
+                showPage(1)
+                return
+            }
             if (dy > 120 || vy > 900) && g.state == .ended {
                 // 顺着手势继续滑出屏幕再关闭，不再先弹回原位导致闪一下
                 let h = view.bounds.height
-                UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseIn], animations: {
+                let duration = 0.24 * Double(max(0.4, 1 - dy / max(1, h))) + 0.08
+                UIView.animate(withDuration: duration, delay: 0, options: [.curveEaseIn, .allowUserInteraction], animations: {
                     self.view.transform = CGAffineTransform(translationX: 0, y: h)
                     self.view.alpha = 0.6
                 }, completion: { _ in
                     self.dismiss(animated: false) {
                         self.view.transform = .identity
                         self.view.alpha = 1
+                        self.view.layer.cornerRadius = 0
+                        self.view.layer.shadowOpacity = 0
+                        self.view.layer.masksToBounds = false
                         self.onClosed?()
                     }
                 })
             } else {
-                UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut]) {
+                UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.2,
+                               options: [.allowUserInteraction, .beginFromCurrentState], animations: {
                     self.view.transform = .identity
                     self.view.alpha = 1
-                }
+                    self.view.layer.cornerRadius = 0
+                    self.view.layer.shadowOpacity = 0
+                }, completion: { _ in
+                    self.view.layer.masksToBounds = false
+                })
             }
         default:
             break
@@ -1123,11 +1273,17 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         let p = min(1, tx / w)
         let back = presentingViewController?.view
         func apply(_ progress: CGFloat) {
-            view.transform = CGAffineTransform(translationX: w * progress, y: 0)
-            view.layer.cornerRadius = 38 * min(1, progress * 3)
-            let s = 0.93 + 0.07 * progress
+            let p = min(1, max(0, progress))
+            view.transform = CGAffineTransform(translationX: w * p, y: 0)
+            view.layer.cornerRadius = 38 * min(1, p * 3)
+            // 拖动时左侧投出一道柔和阴影，层次更像一张被推开的卡片
+            view.layer.shadowColor = UIColor.black.cgColor
+            view.layer.shadowOpacity = Float(0.28 * p)
+            view.layer.shadowRadius = 22
+            view.layer.shadowOffset = CGSize(width: -8, height: 0)
+            let s = 0.92 + 0.08 * p
             back?.transform = CGAffineTransform(scaleX: s, y: s)
-            back?.alpha = 0.55 + 0.45 * progress
+            back?.alpha = 0.55 + 0.45 * p
         }
         switch g.state {
         case .began:
@@ -1138,13 +1294,17 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             apply(p)
         case .ended, .cancelled:
             let vx = g.velocity(in: view).x
-            if g.state == .ended && (p > 0.33 || vx > 650) {
-                UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseOut], animations: {
+            // 把速度折算成一点额外进度，轻快一划也能关掉
+            let projected = p + (vx / w) * 0.22
+            if g.state == .ended && (projected > 0.34 || vx > 1000) {
+                let duration = 0.22 * Double(max(0.35, 1 - p)) + 0.1
+                UIView.animate(withDuration: duration, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
                     apply(1)
                 }, completion: { _ in
                     self.dismiss(animated: false) {
                         self.view.transform = .identity
                         self.view.layer.cornerRadius = 0
+                        self.view.layer.shadowOpacity = 0
                         self.view.layer.masksToBounds = false
                         back?.transform = .identity
                         back?.alpha = 1
@@ -1152,11 +1312,12 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
                     }
                 })
             } else {
-                UIView.animate(withDuration: 0.38, delay: 0, usingSpringWithDamping: 0.82, initialSpringVelocity: 0,
-                               options: [.allowUserInteraction], animations: {
+                UIView.animate(withDuration: 0.4, delay: 0, usingSpringWithDamping: 0.84, initialSpringVelocity: 0.2,
+                               options: [.allowUserInteraction, .beginFromCurrentState], animations: {
                     apply(0)
                 }, completion: { _ in
                     self.view.layer.cornerRadius = 0
+                    self.view.layer.shadowOpacity = 0
                     self.view.layer.masksToBounds = false
                     back?.transform = .identity
                     back?.alpha = 1

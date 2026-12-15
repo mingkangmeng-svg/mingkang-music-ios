@@ -4,131 +4,42 @@ import UIKit
 final class HotBannerView: UIView {
     var onTap: (() -> Void)?
     private let gradient = CAGradientLayer()
-    private let glow = CAGradientLayer()
-    private let shimmer = CAGradientLayer()
-    private let disc = UIView()
-    private let discFill = CAGradientLayer()
-    private let discIcon = UIImageView()
-    private let pillLabel = InsetLabel()
-    private let titleLabel = UILabel()
-    private let subLabel = UILabel()
 
     init(title: String, sub: String) {
         super.init(frame: .zero)
-        backgroundColor = .clear
-        layer.cornerRadius = 24
-        layer.cornerCurve = .continuous
-        clipsToBounds = true
-
-        gradient.colors = [UIColor(hex: 0x1B1B22).cgColor,
-                           UIColor(hex: 0x3A2028).cgColor,
-                           UIColor(hex: 0x9E2732).cgColor]
+        gradient.colors = [UIColor(hex: 0x2C2C2E).cgColor, UIColor(hex: 0x48484A).cgColor]
         gradient.startPoint = CGPoint(x: 0, y: 0)
         gradient.endPoint = CGPoint(x: 1, y: 1)
+        gradient.cornerRadius = 18
+        gradient.cornerCurve = .continuous
         layer.addSublayer(gradient)
+        clipsToBounds = true
 
-        // 右上角的主色光晕
-        glow.type = .radial
-        glow.startPoint = CGPoint(x: 0.5, y: 0.5)
-        glow.endPoint = CGPoint(x: 1, y: 1)
-        glow.colors = [UIColor.accent.withAlphaComponent(0.42).cgColor,
-                       UIColor.accent.withAlphaComponent(0.10).cgColor,
-                       UIColor.clear.cgColor]
-        glow.locations = [0, 0.55, 1]
-        layer.addSublayer(glow)
-
-        // 缓慢扫过的高光
-        shimmer.colors = [UIColor.clear.cgColor,
-                          UIColor.white.withAlphaComponent(0.10).cgColor,
-                          UIColor.clear.cgColor]
-        shimmer.startPoint = CGPoint(x: 0, y: 0.5)
-        shimmer.endPoint = CGPoint(x: 1, y: 0.5)
-        layer.addSublayer(shimmer)
-
-        pillLabel.text = "TOP 100 · 实时热榜"
-        pillLabel.font = .systemFont(ofSize: 10.5, weight: .bold)
-        pillLabel.textColor = UIColor.white.withAlphaComponent(0.92)
-        pillLabel.backgroundColor = UIColor.white.withAlphaComponent(0.16)
-        pillLabel.layer.cornerRadius = 9
-        pillLabel.layer.masksToBounds = true
-        pillLabel.insets = UIEdgeInsets(top: 3, left: 8, bottom: 3, right: 8)
-        addSubview(pillLabel)
-
-        titleLabel.text = title
-        titleLabel.font = .systemFont(ofSize: 25, weight: .heavy)
-        titleLabel.textColor = .white
-        addSubview(titleLabel)
-
-        subLabel.text = sub
-        subLabel.font = .systemFont(ofSize: 13, weight: .medium)
-        subLabel.textColor = UIColor.white.withAlphaComponent(0.72)
-        addSubview(subLabel)
-
-        // 右侧会缓慢旋转的唱片
-        disc.layer.cornerRadius = 43
-        disc.layer.cornerCurve = .continuous
-        disc.clipsToBounds = true
-        disc.backgroundColor = UIColor(hex: 0x000000, alpha: 0.22)
-        addSubview(disc)
-        discFill.colors = [UIColor(hex: 0x3C3C46).cgColor, UIColor(hex: 0x111116).cgColor]
-        discFill.startPoint = CGPoint(x: 0, y: 0)
-        discFill.endPoint = CGPoint(x: 1, y: 1)
-        disc.layer.addSublayer(discFill)
-        discIcon.image = symbolImage("music.note", pointSize: 26, weight: .bold)
-        discIcon.tintColor = UIColor.white.withAlphaComponent(0.86)
-        discIcon.contentMode = .center
-        disc.addSubview(discIcon)
-
+        let t = mkLabel(title, size: 22, weight: .bold, color: .white)
+        let s = mkLabel(sub, size: 13, color: UIColor.white.withAlphaComponent(0.9))
+        let st = UIStackView(arrangedSubviews: [t, s])
+        st.axis = .vertical
+        st.spacing = 4
+        st.alignment = .leading
+        st.isUserInteractionEnabled = false
+        st.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(st)
+        NSLayoutConstraint.activate([
+            st.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            st.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -18),
+            st.topAnchor.constraint(equalTo: topAnchor, constant: 16),
+            st.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16),
+        ])
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
-        heightAnchor.constraint(equalToConstant: 116).isActive = true
     }
     required init?(coder: NSCoder) { fatalError("init(coder:)") }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let w = bounds.width, h = bounds.height
-        let discSide: CGFloat = 86
-        let discX = w - 18 - discSide
-        let discY = (h - discSide) / 2
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         gradient.frame = bounds
-        glow.frame = CGRect(x: w - 200, y: -130, width: 340, height: 340)
-        disc.frame = CGRect(x: discX, y: discY, width: discSide, height: discSide)
-        discFill.frame = disc.bounds
-        discIcon.frame = disc.bounds
         CATransaction.commit()
-
-        let pillSize = pillLabel.intrinsicContentSize
-        pillLabel.frame = CGRect(x: 20, y: 18, width: pillSize.width, height: pillSize.height)
-        titleLabel.frame = CGRect(x: 20, y: 44, width: discX - 34, height: 30)
-        subLabel.frame = CGRect(x: 20, y: 79, width: discX - 34, height: 18)
-
-        if shimmer.frame == .zero || shimmer.frame.height != h {
-            shimmer.frame = CGRect(x: 0, y: 0, width: 90, height: h)
-        }
-        startAnimationsIfNeeded()
-    }
-
-    private func startAnimationsIfNeeded() {
-        if disc.layer.animation(forKey: "spin") == nil {
-            let spin = CABasicAnimation(keyPath: "transform.rotation.z")
-            spin.fromValue = 0
-            spin.toValue = CGFloat.pi * 2
-            spin.duration = 22
-            spin.repeatCount = .infinity
-            spin.timingFunction = CAMediaTimingFunction(name: .linear)
-            disc.layer.add(spin, forKey: "spin")
-        }
-        if shimmer.animation(forKey: "sweep") == nil {
-            let sweep = CABasicAnimation(keyPath: "position.x")
-            sweep.fromValue = -60
-            sweep.toValue = bounds.width + 60
-            sweep.duration = 5.5
-            sweep.repeatCount = .infinity
-            sweep.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            shimmer.add(sweep, forKey: "sweep")
-        }
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -189,7 +100,6 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
     private let miniPlayer = MiniPlayerView()
     private let tabBar = TabBarView()
-    private let ambient = AmbientBackgroundView()
 
     // MARK: state
 
@@ -211,10 +121,6 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         view.backgroundColor = .page
         navigationItem.hidesBackButton = true
 
-        ambient.frame = view.bounds
-        ambient.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        view.addSubview(ambient)
-
         buildHeader()
         buildSearchRow()
         buildBody()
@@ -225,7 +131,10 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
         edgePan = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(edgePanned(_:)))
         edgePan.edges = .left
+        edgePan.delegate = self
         view.addGestureRecognizer(edgePan)
+        // 边缘侧滑优先于列表滚动，解决左侧内容区滑不动返回的问题
+        scrollView.panGestureRecognizer.require(toFail: edgePan)
 
         refreshChrome()
         refreshAccountHeader()
@@ -248,6 +157,14 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         edgePan.isEnabled = true
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === edgePan {
+            // 只有进入二级页面（收藏 / 最近 / 本地 / 歌单）时，左边缘侧滑才用来返回
+            return sub != nil
+        }
+        return true
     }
 
     // MARK: build
@@ -431,7 +348,6 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         super.viewDidLayoutSubviews()
         let w = view.bounds.width
         let h = view.bounds.height
-        ambient.frame = view.bounds
         let safe = view.safeAreaInsets
         let landscape = w > h
         if tabBar.vertical != landscape {
@@ -454,11 +370,12 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             areaX = railX + railW
             areaW = max(0, w - areaX - safe.right)
         } else {
-            // 竖屏：底部悬浮液态玻璃胶囊 Dock，左右留边、悬在安全区上方
+            // 竖屏：底部悬浮液态玻璃胶囊 Dock，左右留边；比安全区再往下压一点
             let side: CGFloat = 18
             let dockW = min(max(240, w - side * 2), 380)
+            let dockDrop: CGFloat = 6
             tabBar.frame = CGRect(x: (w - dockW) / 2,
-                                  y: h - max(safe.bottom - 8, 6) - dockH,
+                                  y: h - max(safe.bottom - 8, 6) - dockH + dockDrop,
                                   width: dockW, height: dockH)
             areaX = 0
             areaW = w
@@ -499,14 +416,6 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
     // MARK: chrome
 
-    private func tint(for tab: Tab) -> UIColor {
-        switch tab {
-        case .home: return .accent
-        case .search: return .indigo
-        case .mine: return .amber
-        }
-    }
-
     private func refreshChrome() {
         let newTitle: String
         if let s = sub {
@@ -525,12 +434,21 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             }
         }
         if titleLabel.text != newTitle {
-            if titleLabel.text != nil && titleLabel.text != "" {
-                UIView.transition(with: titleLabel, duration: 0.22, options: [.transitionCrossDissolve, .allowUserInteraction]) {
-                    self.titleLabel.text = newTitle
+            let hasOld = !(titleLabel.text ?? "").isEmpty
+            titleLabel.layer.removeAllAnimations()
+            titleLabel.text = newTitle
+            if hasOld && view.window != nil {
+                // 旧标题向上淡出、新标题从下方轻轻顶上来
+                titleLabel.alpha = 0
+                titleLabel.transform = CGAffineTransform(translationX: 0, y: 10)
+                UIView.animate(withDuration: 0.36, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.4,
+                               options: [.allowUserInteraction, .beginFromCurrentState]) {
+                    self.titleLabel.alpha = 1
+                    self.titleLabel.transform = .identity
                 }
             } else {
-                titleLabel.text = newTitle
+                titleLabel.alpha = 1
+                titleLabel.transform = .identity
             }
         }
         let showBack = (sub != nil)
@@ -556,7 +474,6 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             }
         }
         searchRow.isHidden = (curTab != .search)
-        ambient.setTint(tint(for: curTab), animated: true)
         view.setNeedsLayout()
     }
 
@@ -696,23 +613,28 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         let w = max(1, view.bounds.width)
         let tx = max(0, g.translation(in: view).x)
         switch g.state {
+        case .began:
+            scrollView.layer.removeAllAnimations()
         case .changed:
             scrollView.transform = CGAffineTransform(translationX: tx * 0.6, y: 0)
             scrollView.alpha = 1 - min(0.5, tx / w * 0.8)
         case .ended, .cancelled:
             let vx = g.velocity(in: view).x
             if g.state == .ended && (tx > w * 0.3 || vx > 700) {
-                UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseIn], animations: {
+                let duration = 0.18 * Double(max(0.5, 1 - tx / w)) + 0.08
+                UIView.animate(withDuration: duration, delay: 0, options: [.curveEaseIn, .allowUserInteraction], animations: {
                     self.scrollView.transform = CGAffineTransform(translationX: w * 0.4, y: 0)
                     self.scrollView.alpha = 0
                 }, completion: { _ in
                     self.goBack()
                     self.scrollView.transform = .identity
-                    UIView.animate(withDuration: 0.22) { self.scrollView.alpha = 1 }
+                    self.scrollView.alpha = 0
+                    UIView.animate(withDuration: 0.32, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.4,
+                                   options: [.allowUserInteraction]) { self.scrollView.alpha = 1 }
                 })
             } else {
-                UIView.animate(withDuration: 0.35, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0,
-                               options: [.allowUserInteraction]) {
+                UIView.animate(withDuration: 0.38, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0.2,
+                               options: [.allowUserInteraction, .beginFromCurrentState]) {
                     self.scrollView.transform = .identity
                     self.scrollView.alpha = 1
                 }
