@@ -277,13 +277,13 @@ final class Player {
                 Toast.show("这首歌暂时拿不到播放地址")
                 return nil
             }
-            // 无损 FLAC 文件大、波点（酷我）CDN 的分段响应也不规范，AVPlayer 边下边播经常报
-            // 「资源超出最大大小 / 文件过大」：这几类直接先落盘再播，不走流式加载，用户看不到任何报错
+            // 无损 FLAC 文件大，AVPlayer 边下边播容易报「资源超出最大大小」：直接先落盘再播。
+            // 波点现在和网易云一样走流式边下边播，流式失败时 handleFailure 会自动改成先下载再播
             if Services.trialKeys.remove(song.key) != nil {
                 Toast.show("这首歌版权受限，仅能播放试听片段")
             }
             let isFlac = url.path.lowercased().hasSuffix(".flac")
-            if song.source == 1 || isFlac || lv == "lossless" {
+            if isFlac || (song.source != 1 && lv == "lossless") {
                 if let d = await makeDownloadedItem(for: song, level: lv, urlString: urlString) { return d }
             }
             let headers = HTTP.audioHeaders(for: urlString)
