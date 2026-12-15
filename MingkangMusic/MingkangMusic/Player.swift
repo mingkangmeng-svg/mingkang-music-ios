@@ -262,6 +262,11 @@ final class Player {
                 Toast.show("这首歌暂时拿不到播放地址")
                 return nil
             }
+            // 无损 FLAC 文件大，AVPlayer 边下边播经常出「资源超出最大大小」之类的错误：
+            // 这类直接先落盘再播，从一开始就不走流式加载，用户看不到任何报错
+            if lv == "lossless" || url.path.lowercased().hasSuffix(".flac") {
+                if let d = await makeDownloadedItem(for: song, level: lv, urlString: urlString) { return d }
+            }
             let headers: [String: String] = [
                 "User-Agent": HTTP.UA,
                 "Referer": "https://music.163.com/",
@@ -392,10 +397,6 @@ final class Player {
             let level = ladder[retryStage - 1]
             token += 1
             let myToken = token
-            let detail = av.currentItem?.error?.localizedDescription ?? ""
-            Toast.show(retryStage == 1
-                       ? "在线播放出错\(detail.isEmpty ? "" : "（\(detail)）")，正在缓存到本地再播放"
-                       : "这个音质仍播不了，降低音质重试")
             Task {
                 let item = await self.makeDownloadedItem(for: song, level: level)
                 guard myToken == self.token else { return }
@@ -411,9 +412,10 @@ final class Player {
     }
 
     /// 整首下载到临时目录再播放（流式落盘，不占内存），按真实文件头决定扩展名。
-    private func makeDownloadedItem(for song: Song, level: String) async -> AVPlayerItem? {
+    private func makeDownloadedItem(for song: Song, level: String, urlString known: String? = nil) async -> AVPlayerItem? {
         do {
-            let urlString = try await Services.resolveUrl(for: song, level: level)
+            let urlString: String
+            if let k = known { urlString = k } else { urlString = try await Services.resolveUrl(for: song, level: level) }
             guard !urlString.isEmpty else { return nil }
             let fm = FileManager.default
             let dir = fm.temporaryDirectory.appendingPathComponent("mkplay", isDirectory: true)
