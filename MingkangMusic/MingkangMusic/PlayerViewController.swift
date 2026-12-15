@@ -386,7 +386,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     private let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
     private let ambient = GradientView()
     private let shade = GradientView()
-    private let closeButton = UIButton(type: .custom)
+    private let closeButton = GlassIconButton(symbol: "chevron.down", pointSize: 17, weight: .semibold,
+                                              tint: .white, style: .clear)
     private let pager = UIView()
     private let coverPage = CoverPageView()
     private var coverImage: UIImageView { coverPage.imageView }
@@ -465,15 +466,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         shade.isUserInteractionEnabled = false
         view.addSubview(shade)
 
-        closeButton.backgroundColor = UIColor.white.withAlphaComponent(0.2)
-        closeButton.layer.cornerRadius = 20
-        closeButton.layer.cornerCurve = .continuous
-        closeButton.tintColor = .white
-        closeButton.setImage(symbolImage("chevron.down", pointSize: 17, weight: .semibold), for: .normal)
-        closeButton.addAction(UIAction { [weak self] _ in self?.close() }, for: .touchUpInside)
+        closeButton.onTap = { [weak self] in self?.close() }
         view.addSubview(closeButton)
-        // 播放页所有按钮统一弹簧按压反馈
-        [closeButton, favButton, prevButton, playButton, nextButton].forEach { $0.addSpringPress(scale: 0.88) }
+        // 其他播放控制按钮保留统一的弹簧按压反馈（返回按钮使用系统 Liquid Glass 自带的交互反馈）
+        [favButton, prevButton, playButton, nextButton].forEach { $0.addSpringPress(scale: 0.88) }
 
         pager.clipsToBounds = false
         view.addSubview(pager)
@@ -481,8 +477,6 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         pager.addSubview(coverPage)
         let coverTap = UITapGestureRecognizer(target: self, action: #selector(coverTapped))
         coverPage.addGestureRecognizer(coverTap)
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(coverPanned(_:)))
-        coverPage.addGestureRecognizer(pan)
 
         lyricPage.isHidden = true
         lyricPage.clipsToBounds = true
@@ -522,9 +516,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         edgeBack.edges = .left
         view.addGestureRecognizer(edgeBack)
         swipeR.require(toFail: edgeBack)
-        // 歌词滚动、封面下拉关闭都不能抢走左边缘的侧滑返回
+        // 歌词滚动不能抢走左边缘的侧滑返回；封面页与歌词页共用同一条返回逻辑
         lyricScroll.panGestureRecognizer.require(toFail: edgeBack)
-        pan.require(toFail: edgeBack)
 
         dots.onSelect = { [weak self] target in self?.showPage(target) }
         view.addSubview(dots)
@@ -641,7 +634,6 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             let col2W = max(120, w - padX - col2X)
 
             closeButton.frame = CGRect(x: col1X, y: padTop, width: 38, height: 38)
-            closeButton.layer.cornerRadius = 19
 
             let dotsH: CGFloat = 14
             let dotsY = h - padBottom - dotsH
@@ -679,7 +671,6 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             let topPad = max(34, safe.top + 8)
             let bottomPad = max(20, safe.bottom + 8)
             closeButton.frame = CGRect(x: padX, y: topPad, width: 40, height: 40)
-            closeButton.layer.cornerRadius = 20
 
             let ctrlH: CGFloat = 72
             let ctrlY = h - bottomPad - ctrlH
@@ -987,7 +978,6 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             l.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
             l.onTap = { [weak self] in
                 Player.shared.seek(to: Double(line.ms) / 1000.0)
-                Toast.show("已跳到 " + fmtTime(Double(line.ms) / 1000.0))
                 self?.lastSec = -1
                 self?.resumeLyricAutoScroll(animated: true)
             }
@@ -1183,76 +1173,6 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     @objc private func lyricBlankTapped() { showPage(0) }
     @objc private func swipedLeft() { if page == 0 { showPage(1) } }
     @objc private func swipedRight() { if page == 1 { showPage(0) } }
-
-    @objc private func coverPanned(_ g: UIPanGestureRecognizer) {
-        let translation = g.translation(in: view)
-        switch g.state {
-        case .began:
-            view.layer.cornerCurve = .continuous
-            view.layer.masksToBounds = true
-            view.layer.shadowColor = UIColor.black.cgColor
-            view.layer.shadowOffset = CGSize(width: 0, height: 8)
-        case .changed:
-            if translation.y > 0 {
-                let dy = translation.y
-                let p = min(1, dy / max(1, view.bounds.height * 0.7))
-                view.transform = CGAffineTransform(translationX: 0, y: dy)
-                view.alpha = 1 - min(0.45, dy / (view.bounds.height * 1.2))
-                view.layer.cornerRadius = 30 * min(1, p * 2)
-                view.layer.shadowOpacity = Float(0.25 * p)
-            }
-        case .ended, .cancelled:
-            let dy = translation.y
-            let vy = g.velocity(in: view).y
-            let vx = g.velocity(in: view).x
-            // 封面页向左轻扫也能翻到歌词页，和点击封面、点指示器保持一致的动效
-            if abs(translation.x) > abs(dy), (translation.x < -60 || vx < -650) {
-                if view.transform != .identity {
-                    UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.2,
-                                   options: [.allowUserInteraction, .beginFromCurrentState]) {
-                        self.view.transform = .identity
-                        self.view.alpha = 1
-                        self.view.layer.cornerRadius = 0
-                        self.view.layer.shadowOpacity = 0
-                    } completion: { _ in
-                        self.view.layer.masksToBounds = false
-                    }
-                }
-                showPage(1)
-                return
-            }
-            if (dy > 120 || vy > 900) && g.state == .ended {
-                // 顺着手势继续滑出屏幕再关闭，不再先弹回原位导致闪一下
-                let h = view.bounds.height
-                let duration = 0.24 * Double(max(0.4, 1 - dy / max(1, h))) + 0.08
-                UIView.animate(withDuration: duration, delay: 0, options: [.curveEaseIn, .allowUserInteraction], animations: {
-                    self.view.transform = CGAffineTransform(translationX: 0, y: h)
-                    self.view.alpha = 0.6
-                }, completion: { _ in
-                    self.dismiss(animated: false) {
-                        self.view.transform = .identity
-                        self.view.alpha = 1
-                        self.view.layer.cornerRadius = 0
-                        self.view.layer.shadowOpacity = 0
-                        self.view.layer.masksToBounds = false
-                        self.onClosed?()
-                    }
-                })
-            } else {
-                UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.2,
-                               options: [.allowUserInteraction, .beginFromCurrentState], animations: {
-                    self.view.transform = .identity
-                    self.view.alpha = 1
-                    self.view.layer.cornerRadius = 0
-                    self.view.layer.shadowOpacity = 0
-                }, completion: { _ in
-                    self.view.layer.masksToBounds = false
-                })
-            }
-        default:
-            break
-        }
-    }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         if gestureRecognizer === lyricBlankTap {

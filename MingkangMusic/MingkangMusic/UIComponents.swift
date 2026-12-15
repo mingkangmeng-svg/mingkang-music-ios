@@ -994,9 +994,12 @@ final class TabBarView: UIView, UIGestureRecognizerDelegate {
     private let titles = ["首页", "搜索", "我的"]
     private let symbols = ["house.fill", "magnifyingglass", "person.fill"]
     private var buttons: [TabItemButton] = []
-    private let glassView = UIVisualEffectView()
+    /// Liquid Glass 容器：把 Dock 底板与选中镜片交给系统合并渲染
+    private let glassContainer = UIVisualEffectView(effect: LiquidGlass.container(spacing: 8))
+    private let glassView = UIVisualEffectView(effect: LiquidGlass.effect(interactive: true))
     private let indicator = UIView()
-    private var lensGlass: UIVisualEffectView?
+    private let lensGlass = UIVisualEffectView(effect: LiquidGlass.effect(
+        interactive: false, tint: UIColor.accent.withAlphaComponent(0.16)))
     private var pan: UIPanGestureRecognizer!
     private var dragging = false
     private let feedback = UISelectionFeedbackGenerator()
@@ -1008,14 +1011,17 @@ final class TabBarView: UIView, UIGestureRecognizerDelegate {
         backgroundColor = .clear
         clipsToBounds = false
 
-        // 玻璃材质：系统 Liquid Glass（可交互，拿到触摸有按压高光）
-        glassView.effect = LiquidGlass.effect(interactive: true)
-        // 保留交互开关，UIGlassEffect(isInteractive) 需要拿到触摸才有按压高光反馈；
-        // 按钮在它上层，点击仍由按钮接收，拖动由 TabBarView 的手势统一处理。
-        glassView.isUserInteractionEnabled = true
+        // Liquid Glass：按官方文档用 UIGlassContainerEffect 作为容器，
+        // 底板与选中镜片都是 UIGlassEffect，放进 contentView 后由系统合并成一块玻璃渲染。
+        glassContainer.clipsToBounds = true
+        glassContainer.layer.cornerCurve = .continuous
+        glassContainer.isUserInteractionEnabled = true
+        addSubview(glassContainer)
+
+        glassView.isUserInteractionEnabled = false
         glassView.clipsToBounds = true
         glassView.layer.cornerCurve = .continuous
-        addSubview(glassView)
+        glassContainer.contentView.addSubview(glassView)
 
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowOpacity = 0.16
@@ -1024,20 +1030,18 @@ final class TabBarView: UIView, UIGestureRecognizerDelegate {
 
         // 选中镜片：一块带主色 tint 的玻璃
         indicator.isUserInteractionEnabled = false
+        indicator.backgroundColor = .clear
         indicator.layer.cornerCurve = .continuous
         indicator.layer.shadowColor = UIColor.accent.cgColor
         indicator.layer.shadowOpacity = 0.2
         indicator.layer.shadowRadius = 10
         indicator.layer.shadowOffset = CGSize(width: 0, height: 4)
         indicator.layer.masksToBounds = false
-        let lens = UIVisualEffectView(effect: LiquidGlass.effect(interactive: false, tint: UIColor.accent.withAlphaComponent(0.16)))
-        lens.isUserInteractionEnabled = false
-        lens.clipsToBounds = true
-        lens.layer.cornerCurve = .continuous
-        indicator.addSubview(lens)
-        lensGlass = lens
-        indicator.backgroundColor = .clear
-        addSubview(indicator)
+        lensGlass.isUserInteractionEnabled = false
+        lensGlass.clipsToBounds = true
+        lensGlass.layer.cornerCurve = .continuous
+        indicator.addSubview(lensGlass)
+        glassContainer.contentView.addSubview(indicator)
 
         for (i, t) in titles.enumerated() {
             let b = TabItemButton(type: .custom)
@@ -1108,8 +1112,10 @@ final class TabBarView: UIView, UIGestureRecognizerDelegate {
         let w = bounds.width, h = bounds.height
         guard w > 0, h > 0 else { return }
 
-        glassView.frame = bounds
         let radius = min(w, h) / 2
+        glassContainer.frame = bounds
+        glassContainer.layer.cornerRadius = radius
+        glassView.frame = CGRect(origin: .zero, size: bounds.size)
         glassView.layer.cornerRadius = radius
         layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: radius).cgPath
 
@@ -1129,10 +1135,8 @@ final class TabBarView: UIView, UIGestureRecognizerDelegate {
         let f = indicatorFrame(for: selected)
         if !dragging { indicator.frame = f }
         indicator.layer.cornerRadius = f.height / 2
-        if let lv = lensGlass {
-            lv.frame = indicator.bounds
-            lv.layer.cornerRadius = indicator.layer.cornerRadius
-        }
+        lensGlass.frame = indicator.bounds
+        lensGlass.layer.cornerRadius = indicator.layer.cornerRadius
     }
 
     // MARK: drag

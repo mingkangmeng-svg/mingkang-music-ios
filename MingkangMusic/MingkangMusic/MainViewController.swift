@@ -85,7 +85,8 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
     private let header = UIView()
     private let headStack = UIStackView()
-    private let backButton = ClosureButton(type: .custom)
+    private let backButton = GlassIconButton(symbol: "chevron.left", pointSize: 15, weight: .semibold,
+                                             tint: .ink, style: .regular)
     private let titleLabel = UILabel()
     private let loginPill = ClosureButton(type: .custom)
     private let avatarView = UIImageView()
@@ -172,11 +173,6 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     private func buildHeader() {
         view.addSubview(header)
 
-        backButton.backgroundColor = UIColor(hex: 0x000000, alpha: 0.08)
-        backButton.layer.cornerRadius = 19
-        backButton.layer.cornerCurve = .continuous
-        backButton.tintColor = .ink
-        backButton.setImage(symbolImage("chevron.left", pointSize: 15, weight: .semibold), for: .normal)
         backButton.onTap = { [weak self] in self?.goBack() }
         backButton.isHidden = true
 

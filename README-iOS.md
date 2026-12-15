@@ -311,3 +311,10 @@ MingkangMusic/
 - 设置等子页面返回按钮整体上移，更贴近状态栏。
 - 首页迷你播放器移除底部进度条与对应定时器。
 - 底部 Dock 往下移动 6pt（迷你播放器随之联动）。
+
+## iOS 26 Liquid Glass 适配与手势统一
+
+- 点击歌词跳转进度时不再弹出「已跳到 mm:ss」的提示。
+- 封面页与歌词页的手势逻辑统一：两页都使用同一条左边缘右滑返回动画（整页跟手右移、圆角与阴影过渡、首页联动缩放）；封面页独有的下拉关闭与封面区域 pan 手势已移除，避免抢占侧滑；横向轻扫可在封面与歌词间切换。
+- 返回按钮适配 Liquid Glass：主页返回、设置/账号/音质等子页面返回按钮改用 `UIButton.Configuration.glass()`；播放页关闭按钮改用 `UIButton.Configuration.clearGlass()`（适合深色媒体背景）。
+- Dock 按 Apple 文档使用 `UIGlassContainerEffect` 作为容器，把 `UIGlassEffect` 底板与带主色 tint 的选中镜片放入同一容器合并渲染；移除 NSClassFromString 的动态兼容层，直接使用系统 `UIGlassEffect(style:)` 与 `UIGlassContainerEffect` API。

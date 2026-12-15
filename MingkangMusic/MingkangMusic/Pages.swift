@@ -173,12 +173,11 @@ class BasePageViewController: UIViewController {
     }
 
     func addHeader(_ title: String, _ sub: String) {
-        let back = mkCircleButton(size: 40, bg: UIColor(hex: 0x000000, alpha: 0.08), tint: .ink,
-                                  symbol: "chevron.left", pointSize: 16, weight: .semibold)
-        back.addSpringPress(scale: 0.9)
-        back.addAction(UIAction { [weak self] _ in
+        let back = GlassIconButton(symbol: "chevron.left", pointSize: 16, weight: .semibold,
+                                   tint: .ink, style: .regular)
+        back.onTap = { [weak self] in
             self?.navigationController?.popViewController(animated: true)
-        }, for: .touchUpInside)
+        }
         let holder = UIView()
         holder.heightAnchor.constraint(equalToConstant: 40).isActive = true
         back.translatesAutoresizingMaskIntoConstraints = false
