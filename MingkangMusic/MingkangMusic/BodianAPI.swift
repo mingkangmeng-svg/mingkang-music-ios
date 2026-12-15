@@ -54,6 +54,8 @@ enum BodianAPI {
             let sg = sign(path, q, bodyText)
             q.append(("sign", sg))
         }
+        // GET 不带 body（签名仍然按原来的 body 文本计算）：HTTP 规范不允许 GET 有请求体，
+        // 安卓端的网络库也不会发，带上反而可能被服务端或网关拒绝
         let url = "https://" + host + path + "?" + queryString(q)
         var headers: [String: String] = [
             "User-Agent": "Dart/3.3 (dart:io)",
@@ -73,7 +75,7 @@ enum BodianAPI {
             headers["token"] = st.token
         }
         let (d, resp) = try await HTTP.data(url: url, method: method, headers: headers,
-                                            body: bodyText.isEmpty ? nil : bodyText.data(using: .utf8), timeout: 15)
+                                            body: (bodyText.isEmpty || method == "GET") ? nil : bodyText.data(using: .utf8), timeout: 15)
         if resp.statusCode >= 400 { throw HTTPError("HTTP \(resp.statusCode)") }
         guard let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else {
             throw HTTPError("Bodian 响应无法解析")
