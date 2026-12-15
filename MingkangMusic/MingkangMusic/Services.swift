@@ -217,23 +217,21 @@ enum Services {
     static func resolveUrl(for song: Song, level: String? = nil) async throws -> String {
         let quality = level ?? Store.shared.state.settings.quality
         if song.source == 1 {
-            // 波点歌曲优先用波点自己的 mp3 地址：以前先去网易云找「同名歌」，
-            // 在无损音质下会拿到几十 MB 的 FLAC，AVPlayer 流式加载就会报「文件过大」。
+            // 和安卓版保持一致：波点歌曲优先用网易云「同名同歌手同时长」的版本取地址（已封顶标准音质，
+            // 不会再取到几十 MB 的 FLAC）；没有同名版本才用波点自己的地址，再不行换波点的其他版本。
+            if let twin = await neteaseTwin(for: song) {
+                return await NeteaseAPI.songUrl(id: twin.id, cookie: Store.shared.state.cookie, level: "standard")
+            }
             var trialUrl: String?
             var bodianError: Error?
-            let high = false   // 波点固定最低音质
             do {
-                let r = try await BodianAPI.audioUrlInfo(song.id, preferHigh: high)
+                let r = try await BodianAPI.audioUrlInfo(song.id, preferHigh: false)
                 if !r.trial { return r.url }
                 trialUrl = r.url
             } catch {
                 bodianError = error
             }
-            if let alt = await bodianAlternative(for: song, preferHigh: high) { return alt }
-            // 波点只有试听或取不到地址时，才退到网易云同名歌（音质封顶极高，不取 FLAC）
-            if let twin = await neteaseTwin(for: song) {
-                return await NeteaseAPI.songUrl(id: twin.id, cookie: Store.shared.state.cookie, level: "standard")
-            }
+            if let alt = await bodianAlternative(for: song, preferHigh: false) { return alt }
             if let t = trialUrl { trialKeys.insert(song.key); return t }
             throw bodianError ?? HTTPError("波点：没有可播放地址")
         }
