@@ -28,6 +28,8 @@
 		A6070B9CF28E71610AA267AE /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A790BB479B2477E3A634A1EB /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
+
+
 /* Begin PBXFileReference section */
 		A35E13A2A3939396D58C8CDD /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		D1A2B3C4E5F60718293A4B5C /* SiriSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiriSupport.swift; sourceTree = "<group>"; };
@@ -199,6 +201,7 @@
 		};
 /* End PBXSourcesBuildPhase section */
 
+
 /* Begin XCBuildConfiguration section */
 		969595A508627F35A110362C /* Debug */ = {
 			isa = XCBuildConfiguration;
@@ -275,7 +278,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1121;
+				CURRENT_PROJECT_VERSION = 1209;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = MingkangMusic/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -283,7 +286,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.1.21;
+				MARKETING_VERSION = 1.2.9;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mingkang.music;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -299,7 +302,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1121;
+				CURRENT_PROJECT_VERSION = 1209;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = MingkangMusic/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -307,7 +310,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.1.21;
+				MARKETING_VERSION = 1.2.9;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mingkang.music;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

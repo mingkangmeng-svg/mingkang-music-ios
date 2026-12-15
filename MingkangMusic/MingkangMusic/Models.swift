@@ -150,18 +150,125 @@ struct Song: Codable, Equatable {
 }
 
 func songKey(_ s: Song) -> String { s.key }
-func seenKey(_ s: Song) -> String {
-    (s.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) + "|" +
-    (s.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+
+// MARK: - 去重（跨平台合并同名歌曲，优先保留网易云版本）
+
+private func dedupeFold(_ raw: String) -> String {
+    raw.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
 }
+
+private func dedupeAlnum(_ raw: String) -> String {
+    let folded = dedupeFold(raw)
+    return String(folded.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
+}
+
+/// 版本标记：现场 / remix 等属于不同版本，不能互相去重
+private func dedupeVersionTags(_ raw: String) -> String {
+    let t = dedupeFold(raw)
+    let table: [(String, [String])] = [
+        ("live", ["live", "现场", "演唱会", "unplugged"]),
+        ("remix", ["remix", "混音", "dj", "改编", "串烧"]),
+        ("cover", ["cover", "翻唱", "弹唱", "钢琴版", "吉他版"]),
+        ("instrumental", ["instrumental", "伴奏", "纯音乐", "karaoke"]),
+        ("demo", ["demo"]),
+        ("acoustic", ["acoustic", "不插电"]),
+    ]
+    var tags: [String] = []
+    for (name, words) in table where words.contains(where: { t.contains($0) }) {
+        tags.append(name)
+    }
+    return tags.joined(separator: "+")
+}
+
+private let dedupeBracketRegexes: [NSRegularExpression] = {
+    let patterns = ["（[^）]*）", "\\([^)]*\\)", "\\[[^\\]]*\\]", "【[^】]*】"]
+    return patterns.compactMap { try? NSRegularExpression(pattern: $0) }
+}()
+
+/// 去掉括号里的补充说明（如「(电影主题曲)」「(feat. xxx)」），但保留表示版本的括号内容
+private func dedupeStripDecoration(_ raw: String) -> String {
+    var text = raw
+    for re in dedupeBracketRegexes {
+        let ns = text as NSString
+        let matches = re.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        if matches.isEmpty { continue }
+        var out = ""
+        var last = 0
+        for m in matches {
+            let inner = ns.substring(with: m.range)
+            let keep = !dedupeVersionTags(inner).isEmpty || inner.lowercased().contains("version")
+            if keep { continue }
+            out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
+            last = m.range.location + m.range.length
+        }
+        if last < ns.length {
+            out += ns.substring(with: NSRange(location: last, length: ns.length - last))
+        }
+        text = out
+    }
+    // 去掉 feat. / ft. / with / prod. 之后的合作说明（要求前面有空格，避免误伤 "With You" 这类歌名）
+    if let r = text.range(of: "(?i)\\s+(?:feat\\.?|ft\\.?|with|prod\\.?)\\s+.*$", options: .regularExpression) {
+        text.removeSubrange(r)
+    }
+    return text
+}
+
+private func dedupeTitleKey(_ raw: String) -> String {
+    let base = dedupeAlnum(dedupeStripDecoration(raw))
+    let tags = dedupeVersionTags(raw)
+    return tags.isEmpty ? base : base + "#" + tags
+}
+
+private func dedupeArtistTokens(_ raw: String) -> [String] {
+    var s = dedupeFold(raw)
+    if let r = s.range(of: "(?i)\\s+(?:feat\\.?|ft\\.?|with)\\s+.*$", options: .regularExpression) {
+        s.removeSubrange(r)
+    }
+    let seps = CharacterSet(charactersIn: "/,、&;；×|")
+    return s.components(separatedBy: seps)
+        .map { dedupeAlnum($0) }
+        .filter { !$0.isEmpty }
+}
+
+func seenKey(_ s: Song) -> String {
+    dedupeTitleKey(s.name) + "|" + dedupeArtistTokens(s.artist).sorted().joined(separator: "/")
+}
+
+/// 宽松键：只取第一歌手（合唱歌曲在不同平台可能只标一个歌手）
+func dedupeLooseKey(_ s: Song) -> String {
+    dedupeTitleKey(s.name) + "|" + (dedupeArtistTokens(s.artist).first ?? "")
+}
+
+/// 同一首歌重复时保留哪一条：网易云优先，其次是本地文件，最后是波点
+private func dedupePriority(_ s: Song) -> Int {
+    switch s.source {
+    case 0: return 0
+    case 2: return 1
+    default: return 2
+    }
+}
+
 func dedupeSongs(_ list: [Song]) -> [Song] {
-    var seen = Set<String>()
     var out: [Song] = []
+    var strictIndex: [String: Int] = [:]
+    var looseIndex: [String: Int] = [:]
     for s in list {
-        let k = seenKey(s)
-        if seen.contains(k) { continue }
-        seen.insert(k)
+        let key = seenKey(s)
+        let loose = dedupeLooseKey(s)
+        if let idx = strictIndex[key] ?? looseIndex[loose] {
+            // 重复项：如果新来的是网易云（或优先级更高），替换掉先出现的那一条；
+            // 输出位置仍保持在第一次出现的地方，列表顺序不乱跳。
+            if dedupePriority(s) < dedupePriority(out[idx]) {
+                out[idx] = s
+            }
+            strictIndex[key] = idx
+            looseIndex[loose] = idx
+            continue
+        }
+        let idx = out.count
         out.append(s)
+        strictIndex[key] = idx
+        looseIndex[loose] = idx
     }
     return out
 }

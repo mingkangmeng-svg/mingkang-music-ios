@@ -1,12 +1,10 @@
 import UIKit
 
 /// 热搜榜单条目：每条都是独立的白色圆角方块卡片（与首页歌曲卡片同款外观），
-/// 前三名用深色序号徽标，第 1 名带「热」标签，按下整卡高亮并轻微回弹。
+/// 不显示序号，第 1 名带「热」标签，按下整卡高亮并轻微回弹。
 final class HotSearchRowControl: UIControl {
     var onTap: (() -> Void)?
     private let highlightView = UIView()
-    private let badge = UIView()
-    private let rankLabel = UILabel()
     private let termLabel = UILabel()
     private let hotTag = UILabel()
     private let chevron = UIImageView()
@@ -28,19 +26,6 @@ final class HotSearchRowControl: UIControl {
         highlightView.alpha = 0
         highlightView.isUserInteractionEnabled = false
         addSubview(highlightView)
-
-        badge.isUserInteractionEnabled = false
-        badge.layer.cornerRadius = 9
-        badge.layer.cornerCurve = .continuous
-        badge.backgroundColor = top3 ? .inkStrong : .soft
-        addSubview(badge)
-
-        rankLabel.text = "\(rank)"
-        rankLabel.font = .systemFont(ofSize: 13, weight: .heavy)
-        rankLabel.textColor = top3 ? .white : .sub
-        rankLabel.textAlignment = .center
-        rankLabel.isUserInteractionEnabled = false
-        badge.addSubview(rankLabel)
 
         termLabel.text = term
         termLabel.font = .systemFont(ofSize: top1 ? 15.5 : 15, weight: top3 ? .semibold : .medium)
@@ -89,9 +74,6 @@ final class HotSearchRowControl: UIControl {
         super.layoutSubviews()
         highlightView.frame = bounds
         let w = bounds.width, h = bounds.height
-        let badgeSide: CGFloat = 26
-        badge.frame = CGRect(x: 16, y: (h - badgeSide) / 2, width: badgeSide, height: badgeSide)
-        rankLabel.frame = badge.bounds
         let chevSide: CGFloat = 18
         chevron.frame = CGRect(x: w - 16 - chevSide, y: (h - chevSide) / 2, width: chevSide, height: chevSide)
         var right = chevron.frame.minX - 8
@@ -100,7 +82,7 @@ final class HotSearchRowControl: UIControl {
             hotTag.frame = CGRect(x: right - tw, y: (h - th) / 2, width: tw, height: th)
             right -= tw + 8
         }
-        let textX = badge.frame.maxX + 12
+        let textX: CGFloat = 18
         termLabel.frame = CGRect(x: textX, y: 0, width: max(0, right - textX), height: h)
     }
 
@@ -435,7 +417,7 @@ final class SongListView: UIView {
     }
 
     func refreshFav() {
-        for (_, card) in visibleCards { card.row.refreshFav(animated: false) }
+        for (_, card) in visibleCards { card.row.refreshFav() }
     }
 }
 
@@ -476,12 +458,15 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     private var curTab: Tab = .home
     private var sub: SubPage? = nil
     private var shown: [Song] = []
-    /// 本次打开 App 的首页推荐快照：一次启动只取一批（波点 30 首 / 离线时本地歌曲），
-    /// 切到其他页面再回到首页时保持同一批歌曲与顺序；下次启动 App 才会重新推荐。
+    /// 本次打开 App 的首页推荐快照：网易云日推一天只换一次，取到后同时落盘，
+    /// 切到其他页面再回到首页时保持同一批歌曲与顺序；跨过北京时间 6:00 才会重新推荐。
     private var dailySongs: [Song]?
     /// 本次推荐是否来自离线本地兜底（用于标题提示与 Toast）
     private var dailyOffline = false
     private var dailyLoading = false
+    private var dailyLoadToken = 0
+    /// 上次已知的网易云登录状态：用来判断「刚刚登录」，登录后把首页兜底推荐换成网易云日推
+    private var lastNeteaseLoggedIn = false
     private var gen = 0
     private var searchGen = 0
     private var mineReloading = false
@@ -506,12 +491,14 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         buildSearchRow()
         buildBody()
         buildMiniAndTabs()
+        lastNeteaseLoggedIn = Store.shared.neteaseLoggedIn
         syncNeteaseFavs()
         if Store.shared.bodianLoggedIn { syncBodianFavs() }
 
         NotificationCenter.default.addObserver(self, selector: #selector(playerStateChanged), name: .playerState, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(libraryChanged), name: .libraryChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(favoritesChanged), name: .favoritesChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(appReturnedToForeground), name: .foregroundRefresh, object: nil)
 
         edgePan = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(edgePanned(_:)))
         edgePan.edges = .left
@@ -694,8 +681,6 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             vc.modalPresentationStyle = .custom
             vc.transitioningDelegate = vc
             if let window = self.view.window {
-                vc.transitionSourceFrame = self.miniPlayer.convert(self.miniPlayer.bounds, to: window)
-                vc.transitionSourceCoverFrame = self.miniPlayer.coverFrame(in: window)
                 vc.transitionSourceCoverImage = self.miniPlayer.coverImage
             }
             vc.onClosed = { [weak self] in self?.miniPlayer.refresh() }
@@ -942,6 +927,16 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         if curTab == .mine && sub == nil {
             scheduleMineReload(force: true)
         }
+        // 刚登录网易云：首页若还是未登录时的兜底推荐（或当时没取到歌），换成网易云当天的每日推荐
+        let loggedIn = Store.shared.neteaseLoggedIn
+        let justLoggedIn = loggedIn && !lastNeteaseLoggedIn
+        lastNeteaseLoggedIn = loggedIn
+        if justLoggedIn, curTab == .home, sub == nil, !dailyLoading {
+            dailySongs = nil
+            dailyOffline = false
+            dailyLoadToken += 1
+            showHome()
+        }
     }
 
     /// 收藏增删：当前列表里的 ♥ 立即同步；收藏页 / 我的页同步刷新
@@ -957,8 +952,43 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             if sub == nil {
                 scheduleMineReload(force: true)
             } else if sub == .favorites {
-                openFavorites()
+                // 收藏页取消收藏后原地刷新列表并按当前视口锚点恢复滚动位置，
+                // 不再重建整页把列表弹回最上方
+                let list = dedupeSongs(Store.shared.state.favorites)
+                if list.isEmpty {
+                    openFavorites()
+                } else if !refreshSongListInPlace(list, header: "我的收藏 · \(list.count) 首") {
+                    openFavorites()
+                }
             }
+        }
+    }
+
+    /// App 从后台重新打开：网易云日推一天只换一次，所以当天已有缓存就直接沿用，不重新请求；
+    /// 只有跨过北京时间 6:00（缓存过期）或缓存为空时才重新取一批。
+    /// 当前正停在首页就立即加载，停在别的页面则等切回首页时再取。
+    @objc private func appReturnedToForeground() {
+        guard Thread.isMainThread else {
+            Task { @MainActor [weak self] in self?.appReturnedToForeground() }
+            return
+        }
+        guard UIApplication.shared.applicationState == .active else { return }
+        refreshAccountHeader()
+        miniPlayer.refresh()
+        activeListView?.refreshFav()
+        // 缓存还在有效期内（且不需要升级成网易云日推）：保留内存快照，回到首页不重新请求
+        if !Store.shared.dailyNeedsRefresh { return }
+        if curTab == .home && sub == nil {
+            dailySongs = nil
+            dailyOffline = false
+            dailyLoading = false
+            dailyLoadToken += 1   // 让后台期间还没回来的旧请求作废
+            showHome()
+        } else {
+            dailySongs = nil
+            dailyOffline = false
+            dailyLoading = false
+            dailyLoadToken += 1
         }
     }
 
@@ -1213,9 +1243,12 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
     // MARK: home
 
-    /// 首页展示本次启动的推荐快照：已有快照就直接静态展示，不重新请求也不改变顺序。
+    /// 首页展示「每日推荐」：网易云日推每天 6:00（北京时间）才换一批，
+    /// 所以当天取过一次就直接用缓存（内存快照优先，其次是落盘缓存），
+    /// 不再重新请求，也不改变顺序；跨过 6:00 或缓存为空时才重新取。
     private func showHome() {
-        if let songs = dailySongs {
+        // 本次会话已有快照、且不需要升级成网易云日推：直接静态展示，不重新请求也不改变顺序
+        if let songs = dailySongs, !Store.shared.dailyNeedsUpgrade {
             if songs.isEmpty {
                 showMessage("暂无推荐歌曲\n联网后重新打开 App 再试试")
             } else {
@@ -1223,6 +1256,17 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
                                options: SongRowView.Options(showDownload: false, showFav: true),
                                animated: false)
             }
+            return
+        }
+        // 内存里没有快照（冷启动）：当天已经取过、且不需要升级成网易云日推，
+        // 就直接用落盘缓存，不再发请求
+        if !Store.shared.dailyNeedsRefresh, !Store.shared.dailyNeedsUpgrade {
+            let cached = Store.shared.state.dailyCache
+            dailySongs = cached
+            dailyOffline = Store.shared.state.dailyCacheSource == 2
+            renderSongList(cached, header: dailyHeader(cached),
+                           options: SongRowView.Options(showDownload: false, showFav: true),
+                           animated: false)
             return
         }
         if dailyLoading {
@@ -1236,18 +1280,43 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         dailyOffline ? "离线推荐 · \(songs.count) 首" : "每日推荐 · \(songs.count) 首"
     }
 
-    /// 首页推荐只在本次启动第一次进入首页时取一次：全部走波点音乐，一次固定 30 首；
-    /// 没有网络 / 接口失败时改用本地已下载的歌曲随机推荐（同样最多 30 首）。
-    /// 之后切到其他页面再回到首页都直接使用 dailySongs 快照，下次启动 App 才会刷新。
+    /// 取当日推荐：网易云每日推荐优先（需登录，每天 6:00 换新，一天只取一次）；
+    /// 未登录 / 接口失败时退回波点推荐，再不行用本地已下载歌曲兜底。
+    /// 取到的结果连同「推荐日」一起落盘，当天后续打开 App 都直接复用，不再请求。
     private func startDailyLoad() {
         dailyLoading = true
+        dailyLoadToken += 1
+        let token = dailyLoadToken
         showLoading("正在为你推荐…")
         Task {
-            let result = await MainViewController.fetchDailyRecommendation()
+            let result = await MainViewController.fetchDailyRecommendation { partial in
+                guard token == self.dailyLoadToken else { return }
+                self.dailySongs = partial
+                self.dailyOffline = false
+                guard self.isViewLoaded, self.curTab == .home, self.sub == nil else { return }
+                if self.activeListView?.superview != nil {
+                    _ = self.refreshSongListInPlace(partial, header: self.dailyHeader(partial))
+                } else {
+                    self.renderSongList(partial, header: self.dailyHeader(partial),
+                                        options: SongRowView.Options(showDownload: false, showFav: true))
+                }
+            }
             await MainActor.run {
+                guard token == self.dailyLoadToken else { return }
                 self.dailyLoading = false
                 self.dailySongs = result.songs
                 self.dailyOffline = result.offline
+                // 只有真正拿到歌才写缓存：空结果不落盘，下次打开还能再试。
+                // 无论成败都记下「当天已尝试过网易云日推」，失败退回兜底后当天不再重试。
+                var st = Store.shared.state
+                if result.triedNetease { st.dailyNeteaseTriedDay = Store.dailyDayKey() }
+                if !result.songs.isEmpty {
+                    st.dailyCache = result.songs
+                    st.dailyCacheDay = Store.dailyDayKey()
+                    st.dailyCacheSource = result.source
+                }
+                Store.shared.state = st
+                Store.shared.save()
                 // 加载期间用户切到别的标签页：只记下快照，等切回首页时再展示
                 guard self.isViewLoaded, self.curTab == .home, self.sub == nil else { return }
                 if result.songs.isEmpty {
@@ -1261,14 +1330,42 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         }
     }
 
-    /// 波点推荐（一次推 30 首）；拿不到网络数据时退回本地下载歌曲随机推荐。
-    private static func fetchDailyRecommendation() async -> (songs: [Song], offline: Bool) {
-        if let online = try? await BodianAPI.recommend(count: 30), !online.isEmpty {
-            let list = Array(dedupeSongs(online).prefix(30))
-            if !list.isEmpty { return (list, false) }
+    /// 网易云每日推荐（一次返回当天全部歌曲）；未登录 / 拿不到时退回波点推荐，
+    /// 仍然没有就退回本地下载歌曲随机推荐。
+    /// 返回的 source：0 网易云 / 1 波点 / 2 本地离线；triedNetease 表示本次是否请求过网易云日推。
+    private static func fetchDailyRecommendation(
+        onProgress: (@MainActor ([Song]) -> Void)? = nil
+    ) async -> (songs: [Song], offline: Bool, source: Int, triedNetease: Bool) {
+        // 网易云每日推荐：需要登录态，拿到就是当天那一批，不需要分批凑数
+        let cookie = Store.shared.state.cookie
+        if !cookie.isEmpty {
+            if let online = try? await NeteaseAPI.dailySongs(cookie: cookie) {
+                let list = dedupeSongs(online)
+                if !list.isEmpty { return (list, false, 0, true) }
+            }
+            // 兜底：波点推荐（一次推 30 首，边回边展示）
+            let bodian = try? await BodianAPI.recommend(count: 30) { partial in
+                let list = Array(dedupeSongs(partial).prefix(30))
+                if !list.isEmpty { onProgress?(list) }
+            }
+            if let bodian = bodian, !bodian.isEmpty {
+                let list = Array(dedupeSongs(bodian).prefix(30))
+                if !list.isEmpty { return (list, false, 1, true) }
+            }
+            let locals = Store.shared.scanLocalSongs().shuffled()
+            return (Array(dedupeSongs(locals).prefix(30)), true, 2, true)
+        }
+        // 未登录网易云：不请求日推，直接走波点 / 本地兜底
+        let bodian = try? await BodianAPI.recommend(count: 30) { partial in
+            let list = Array(dedupeSongs(partial).prefix(30))
+            if !list.isEmpty { onProgress?(list) }
+        }
+        if let bodian = bodian, !bodian.isEmpty {
+            let list = Array(dedupeSongs(bodian).prefix(30))
+            if !list.isEmpty { return (list, false, 1, false) }
         }
         let locals = Store.shared.scanLocalSongs().shuffled()
-        return (Array(dedupeSongs(locals).prefix(30)), true)
+        return (Array(dedupeSongs(locals).prefix(30)), true, 2, false)
     }
 
     // MARK: search
@@ -1447,24 +1544,14 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         card.layer.borderWidth = 1
         card.layer.borderColor = UIColor(hex: 0x000000, alpha: 0.05).cgColor
         card.heightAnchor.constraint(equalToConstant: 64).isActive = true
-        let badge = UIView()
-        badge.backgroundColor = .soft
-        badge.layer.cornerRadius = 9
-        badge.layer.cornerCurve = .continuous
-        badge.translatesAutoresizingMaskIntoConstraints = false
         let bar = UIView()
         bar.backgroundColor = .soft
         bar.layer.cornerRadius = 6
         bar.layer.cornerCurve = .continuous
         bar.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(badge)
         card.addSubview(bar)
         NSLayoutConstraint.activate([
-            badge.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
-            badge.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-            badge.widthAnchor.constraint(equalToConstant: 26),
-            badge.heightAnchor.constraint(equalToConstant: 26),
-            bar.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 12),
+            bar.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
             bar.centerYAnchor.constraint(equalTo: card.centerYAnchor),
             bar.heightAnchor.constraint(equalToConstant: 14),
             bar.widthAnchor.constraint(equalTo: card.widthAnchor, multiplier: 0.44),
@@ -1749,12 +1836,14 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             lead.addSubview(icon)
             f.leftView = lead
             f.leftViewMode = .always
-            f.addAction(UIAction { [weak f] _ in
+            f.addAction(UIAction { [weak self, weak f] _ in
+                guard let self = self else { return }
                 let q = (f?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let base = self.shown   // 用最新列表，收藏增删原地刷新后筛选不会用旧数据
                 if q.isEmpty {
-                    fillRows(list)
+                    fillRows(base)
                 } else {
-                    fillRows(list.filter {
+                    fillRows(base.filter {
                         $0.name.localizedCaseInsensitiveContains(q) || $0.artist.localizedCaseInsensitiveContains(q)
                     })
                 }

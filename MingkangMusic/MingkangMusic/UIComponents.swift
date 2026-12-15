@@ -794,7 +794,7 @@ final class MiniPlayerView: UIView {
     private let playIcon = AnimatedSymbolView()
     private let nextButton = UIButton(type: .custom)
     private let tapArea = TapView()
-    private let glass = GlassBackground(interactive: false)
+    private let glass = GlassBackground(interactive: false, tint: UIColor(white: 1, alpha: 0.82))
     private var lastPlaying: Bool?
     private var lastKey = ""
 
@@ -810,6 +810,8 @@ final class MiniPlayerView: UIView {
         layer.shadowOffset = CGSize(width: 0, height: 8)
         layer.masksToBounds = false
         glass.layer.cornerRadius = 24
+        glass.layer.borderWidth = 0.5
+        glass.layer.borderColor = UIColor(white: 1, alpha: 0.65).cgColor
         glass.isUserInteractionEnabled = false
         addSubview(glass)
 
@@ -820,6 +822,8 @@ final class MiniPlayerView: UIView {
         cover.clipsToBounds = true
         cover.layer.cornerRadius = 13
         cover.layer.cornerCurve = .continuous
+        cover.layer.borderWidth = 0.5
+        cover.layer.borderColor = UIColor.ink.withAlphaComponent(0.08).cgColor
         cover.backgroundColor = .line
         cover.isUserInteractionEnabled = false
         addSubview(cover)
@@ -850,7 +854,7 @@ final class MiniPlayerView: UIView {
         playButton.addSubview(playIcon)
 
         nextButton.tintColor = .inkStrong
-        nextButton.setImage(symbolImage("forward.end.fill", pointSize: 22, weight: .bold), for: .normal)
+        nextButton.setImage(symbolImage("forward.end.fill", pointSize: 19, weight: .semibold), for: .normal)
         nextButton.addAction(UIAction { [weak self] _ in
             Haptic.light()
             self?.onNext?()
@@ -858,6 +862,8 @@ final class MiniPlayerView: UIView {
         addSubview(nextButton)
         playButton.addSpringPress(scale: 0.86)
         nextButton.addSpringPress(scale: 0.86)
+        playButton.accessibilityLabel = "播放"
+        nextButton.accessibilityLabel = "下一首"
 
         refresh()
     }
@@ -912,6 +918,7 @@ final class MiniPlayerView: UIView {
             artistLabel.text = "点一首歌开始听"
             cover.image = nil
             playIcon.setSymbol("play.circle.fill", pointSize: 36, weight: .bold, tint: .inkStrong, animated: false)
+            playButton.accessibilityLabel = "播放"
             setCoverBreathing(false)
             return
         }
@@ -937,6 +944,7 @@ final class MiniPlayerView: UIView {
         let changed = lastPlaying != nil && lastPlaying != playing
         playIcon.setSymbol(playing ? "pause.circle.fill" : "play.circle.fill", pointSize: 36, weight: .bold,
                            tint: .inkStrong, animated: changed)
+        playButton.accessibilityLabel = playing ? "暂停" : "播放"
         lastPlaying = playing
         setCoverBreathing(playing)
     }

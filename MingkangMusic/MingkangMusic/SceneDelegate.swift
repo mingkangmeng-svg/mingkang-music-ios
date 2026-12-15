@@ -2,6 +2,8 @@ import UIKit
 
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
+    /// 是否真正进过后台（短暂下拉控制中心 / 来电不触发）：回到前台时据此重新加载首页推荐
+    private var enteredBackground = false
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
                options connectionOptions: UIScene.ConnectionOptions) {
@@ -15,27 +17,25 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
-        // 回到应用内：不清空 / 不注销 Now Playing，只切换为「前台暂停态」发布（速率 0），
-        // 既让 App 内灵动岛不常驻正在播放卡片，又保留系统对「本 App 是 Now Playing App」的归属，
-        // 保证之后在 App 外点击灵动岛 / 锁屏卡片能回到本 App。
+        // 回到应用内：收回交给系统的 Now Playing 信息，灵动岛不再显示媒体卡片
         Player.shared.setNowPlayingVisible(false)
         // 自动清理 15 天以上没有播放过的歌曲缓存，已下载歌曲不受影响
         CacheManager.shared.autoCleanExpiredIfNeeded(playingPath: Player.shared.currentLocalPlaybackPath)
-        // 后台 / 锁屏期间暂停了播放页背景模糊与迷你播放器刷新，回到前台统一补齐
+        let shouldRefreshHome = enteredBackground
+        enteredBackground = false
+        // 后台 / 锁屏期间暂停了播放页背景模糊与迷你播放器刷新，回到前台统一补齐；
+        // 从后台重新打开 App 时再通知首页丢弃旧快照、重新推荐。
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: .playerState, object: nil)
+            if shouldRefreshHome {
+                NotificationCenter.default.post(name: .foregroundRefresh, object: nil)
+            }
         }
     }
 
-    func sceneWillResignActive(_ scene: UIScene) {
-        // 即将离开 App（锁屏 / 控制中心 / 切换多任务）：立即按真实播放状态完整发布媒体信息，
-        // 系统把本 App 作为 Now Playing App，锁屏 / 灵动岛卡片可点击打开 App。
-        Player.shared.setNowPlayingVisible(true)
-    }
-
     func sceneDidEnterBackground(_ scene: UIScene) {
-        // 再次确认发布（幂等）：退出应用 / 锁屏后锁屏、控制中心、灵动岛显示媒体卡片，
-        // 在 App 外点击灵动岛 / 锁屏卡片即可回到本 App。
+        enteredBackground = true
+        // 退出应用 / 锁屏后才发布现在播放信息：锁屏、控制中心、灵动岛这时才出现
         Player.shared.setNowPlayingVisible(true)
         // 状态写入是防抖异步的，退到后台时立即落盘
         Store.shared.flush()

@@ -384,6 +384,7 @@ extension Notification.Name {
     static let libraryChanged = Notification.Name("mk.libraryChanged")   // downloads / favorites / recent / login
     static let favoritesChanged = Notification.Name("mk.favoritesChanged") // 收藏增删（本地 / 云端同步）
     static let playerState = Notification.Name("mk.playerState")         // play/pause/track
+    static let foregroundRefresh = Notification.Name("mk.foregroundRefresh") // App 从后台重新回到前台
 }
 
 

@@ -116,49 +116,74 @@ enum BodianAPI {
     /// 波点推荐接口单次只返回 6 首左右，且每次请求返回的歌曲不同。
     /// 首页一次要推 30 首：小并发分批请求（并发过高时服务端会返回同一批），
     /// 按批次顺序合并去重，凑满 `count` 首即止。
-    static func recommend(count: Int = 30) async throws -> [Song] {
+    /// 每收到一批结果就通过 `onProgress` 立刻交给界面先展示，不必等凑满 30 首；
+    /// 整体设有总时限（每波最多 4 秒、总共最多 8 秒），超时就用已经拿到的歌。
+    static func recommend(count: Int = 30,
+                          onProgress: (@MainActor ([Song]) -> Void)? = nil) async throws -> [Song] {
         let batchSize = 4
         let maxWaves = 5
+        let deadline = ProcessInfo.processInfo.systemUptime + 8.0
         var collected: [Song] = []
         var seen = Set<String>()
         var anySuccess = false
+        var reported = 0
 
         for wave in 0..<maxWaves {
             if collected.count >= count { break }
             if Task.isCancelled { throw CancellationError() }
+            let left = deadline - ProcessInfo.processInfo.systemUptime
+            if wave > 0 && left < 1.0 { break }
 
-            let batch: [(index: Int, songs: [Song]?)] = await withTaskGroup(of: (Int, [Song]?).self) { group in
+            let waveBudget = max(1.0, min(4.0, left))
+            let requestTimeout = max(1.0, min(3.2, waveBudget - 0.4))
+            let waveNs = UInt64(waveBudget * 1_000_000_000)
+
+            var okThisWave = 0
+            var addedThisWave = 0
+
+            await withTaskGroup(of: (Int, [Song]?).self) { group in
                 for i in 0..<batchSize {
                     group.addTask { () -> (Int, [Song]?) in
                         do {
-                            let songs = try await BodianAPI.recommendOnce(timeout: 10)
+                            let songs = try await BodianAPI.recommendOnce(timeout: requestTimeout)
                             return (i, songs)
                         } catch {
                             return (i, nil)
                         }
                     }
                 }
-                var out: [(Int, [Song]?)] = []
-                for await item in group { out.append(item) }
-                return out.sorted { $0.0 < $1.0 }.map { (index: $0.0, songs: $0.1) }
+                // 兜底计时器：到点结束本波并取消还没回来的请求，避免个别慢请求拖住整页
+                group.addTask {
+                    try? await Task.sleep(nanoseconds: waveNs)
+                    return (-1, nil)
+                }
+                var got = 0
+                for await item in group {
+                    if item.0 < 0 { break }
+                    got += 1
+                    if let songs = item.1 {
+                        okThisWave += 1
+                        anySuccess = true
+                        for s in songs {
+                            let k = seenKey(s)
+                            if seen.contains(k) { continue }
+                            seen.insert(k)
+                            collected.append(s)
+                            addedThisWave += 1
+                            if collected.count >= count { break }
+                        }
+                        // 结果到一批就先推给界面，首屏只等最快的那一个请求
+                        if collected.count > reported {
+                            reported = collected.count
+                            if let cb = onProgress {
+                                await cb(Array(collected.prefix(count)))
+                            }
+                        }
+                    }
+                    if got >= batchSize || collected.count >= count { break }
+                }
             }
 
-            var addedThisWave = 0
-            var okThisWave = 0
-            for entry in batch {
-                guard let songs = entry.songs else { continue }
-                okThisWave += 1
-                anySuccess = true
-                for s in songs {
-                    let k = seenKey(s)
-                    if seen.contains(k) { continue }
-                    seen.insert(k)
-                    collected.append(s)
-                    addedThisWave += 1
-                    if collected.count >= count { break }
-                }
-                if collected.count >= count { break }
-            }
             if okThisWave == 0 {
                 // 第一波就全部失败说明没网 / 接口不可用，直接抛出交给上层走本地推荐
                 if wave == 0 { throw HTTPError("波点推荐获取失败") }
@@ -166,7 +191,7 @@ enum BodianAPI {
             }
             // 整波都是重复歌曲（短时缓存）：稍等一下再取下一波
             if addedThisWave == 0 {
-                try? await Task.sleep(nanoseconds: 280_000_000)
+                try? await Task.sleep(nanoseconds: 200_000_000)
             }
         }
         guard anySuccess, !collected.isEmpty else { throw HTTPError("波点推荐获取失败") }

@@ -60,10 +60,21 @@ struct AppState: Codable {
     var deviceId: String = ""
     var hotCache: [Song] = []
     var recentSearch: [String] = []
+    /// 首页「每日推荐」当天缓存：网易云日推每天只换一次，取到后落盘，
+    /// 当天重新打开 App / 从后台回来都直接用这一份，不再发请求。
+    var dailyCache: [Song] = []
+    /// 缓存对应的推荐日（北京时间 6:00 换新），与 dailyCache 配套
+    var dailyCacheDay: String = ""
+    /// 缓存来源：0 网易云每日推荐 / 1 波点兜底 / 2 本地离线兜底
+    var dailyCacheSource: Int = -1
+    /// 当天是否已经尝试过网易云每日推荐（无论成功与否）。
+    /// 接口失败退回兜底后不再反复重试，保证一天最多只请求一次。
+    var dailyNeteaseTriedDay: String = ""
 
     init() {}
     enum CodingKeys: String, CodingKey {
         case cookie, profile, bodian, settings, favorites, recent, deviceId, hotCache, recentSearch
+        case dailyCache, dailyCacheDay, dailyCacheSource, dailyNeteaseTriedDay
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -76,6 +87,10 @@ struct AppState: Codable {
         deviceId = (try? c.decodeIfPresent(String.self, forKey: .deviceId)) ?? ""
         hotCache = (try? c.decodeIfPresent([Song].self, forKey: .hotCache)) ?? []
         recentSearch = (try? c.decodeIfPresent([String].self, forKey: .recentSearch)) ?? []
+        dailyCache = (try? c.decodeIfPresent([Song].self, forKey: .dailyCache)) ?? []
+        dailyCacheDay = (try? c.decodeIfPresent(String.self, forKey: .dailyCacheDay)) ?? ""
+        dailyCacheSource = (try? c.decodeIfPresent(Int.self, forKey: .dailyCacheSource)) ?? -1
+        dailyNeteaseTriedDay = (try? c.decodeIfPresent(String.self, forKey: .dailyNeteaseTriedDay)) ?? ""
     }
 }
 
@@ -200,6 +215,19 @@ final class Store {
         return out
     }
 
+    // MARK: daily recommendation
+
+    /// 推荐日 key：网易云每日推荐每天早上 6:00（北京时间）换新，
+    /// 所以以「北京时间当天 6:00」为分界——6:00 之前仍算前一天的推荐。
+    /// 用它判断缓存是否还有效，保证一天只刷新一次。
+    static func dailyDayKey(now: Date = Date()) -> String {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        let shifted = now.addingTimeInterval(-6 * 3600)
+        let c = cal.dateComponents([.year, .month, .day], from: shifted)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+
     /// 写入磁盘的状态副本不包含 cookie / token（它们保存在 Keychain）。
     private func persistedState() -> AppState {
         var copy = state
@@ -265,6 +293,30 @@ final class Store {
     var neteaseLoggedIn: Bool { !state.cookie.isEmpty }
     var bodianLoggedIn: Bool { !state.bodian.uid.isEmpty && !state.bodian.token.isEmpty }
 
+    /// 当天是否已经取过推荐：缓存非空且推荐日没变（跨过北京时间 6:00 才算换新）。
+    var dailyCacheIsFresh: Bool {
+        !state.dailyCache.isEmpty && state.dailyCacheDay == Store.dailyDayKey()
+    }
+
+    /// 当天是否已经尝试过网易云每日推荐（成功或失败都算）。
+    /// 接口失败退回兜底后当天不再重试，保证一天最多只请求一次网易云日推。
+    var dailyNeteaseTriedToday: Bool {
+        state.dailyNeteaseTriedDay == Store.dailyDayKey()
+    }
+
+    /// 是否需要重新取一次每日推荐：缓存过期 / 为空才重取。
+    /// 缓存有效时一律沿用——网易云日推一天只换一次，兜底结果当天也不再重试。
+    var dailyNeedsRefresh: Bool {
+        !dailyCacheIsFresh
+    }
+
+    /// 缓存本身有效、但来源是兜底（波点 / 本地）、现在已登录网易云，
+    /// 且当天还没试过网易云日推：该把兜底结果升级成网易云当天的每日推荐。
+    var dailyNeedsUpgrade: Bool {
+        dailyCacheIsFresh && state.dailyCacheSource != 0
+            && neteaseLoggedIn && !dailyNeteaseTriedToday
+    }
+
     func logoutNetease() {
         state.cookie = ""
         state.profile = nil
@@ -295,13 +347,25 @@ final class Store {
     func setFavorite(_ song: Song, on: Bool) -> Bool {
         let key = favKey(song)
         if on {
-            if !state.favorites.contains(where: { $0.source == song.source && $0.id == song.id }) {
+            let identity = seenKey(song)
+            if let idx = state.favorites.firstIndex(where: { seenKey($0) == identity }) {
+                // 同一首歌已经收藏过（另一个平台的版本）：如果新的是网易云而旧的是波点，换成网易云版本
+                let existing = state.favorites[idx]
+                if existing.source != 0 && song.source == 0 {
+                    state.favorites[idx] = song
+                    rebuildFavKeySet()
+                }
+            } else {
                 state.favorites.insert(song, at: 0)
+                favKeySet.insert(key)
             }
-            favKeySet.insert(key)
         } else {
-            state.favorites.removeAll { $0.source == song.source && $0.id == song.id }
-            favKeySet.remove(key)
+            let identity = seenKey(song)
+            // 取消收藏时把两个平台里的同一首歌一起移除，避免取消后另一个平台的副本又出现
+            state.favorites.removeAll {
+                ($0.source == song.source && $0.id == song.id) || seenKey($0) == identity
+            }
+            rebuildFavKeySet()
         }
         save()
         postOnMain(.libraryChanged)
@@ -321,11 +385,20 @@ final class Store {
         var changed = false
         for s in songs {
             let k = favKey(s)
-            if !favKeySet.contains(k) {
-                state.favorites.append(s)
-                favKeySet.insert(k)
-                changed = true
+            if favKeySet.contains(k) { continue }
+            let identity = seenKey(s)
+            if let idx = state.favorites.firstIndex(where: { seenKey($0) == identity }) {
+                // 网易云和波点有同一首歌时只留一首，且优先网易云版本
+                if state.favorites[idx].source != 0 && s.source == 0 {
+                    state.favorites[idx] = s
+                    rebuildFavKeySet()
+                    changed = true
+                }
+                continue
             }
+            state.favorites.append(s)
+            favKeySet.insert(k)
+            changed = true
         }
         if changed {
             save()

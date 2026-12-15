@@ -85,13 +85,8 @@ final class SiriMediaHandler: NSObject {
         let bdTask = Task { (try? await BodianAPI.search(keyword, limit: 15)) ?? [] }
         let net = await netTask.value
         let bd = await bdTask.value
-        var seen = Set<String>()
-        var result: [Song] = []
-        for s in net + bd {
-            let key = "\(s.source)|\(s.id)"
-            if seen.insert(key).inserted { result.append(s) }
-        }
-        return result
+        // 和搜索页保持同一套去重规则：跨平台同名歌曲合并，优先保留网易云版本
+        return dedupeSongs(net + bd)
     }
 
     /// 把 Siri 给的「歌名 + 歌手」换成真正能播的那首歌：
