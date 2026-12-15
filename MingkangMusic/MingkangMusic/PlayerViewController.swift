@@ -81,7 +81,7 @@ final class GradientView: UIView {
 }
 
 final class LyricLabel: TapLabel {
-    var insets = UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+    var insets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
     /// 文字四周额外放宽一点可点范围，避免短句点不中
     private let tapSlopX: CGFloat = 6
     private let tapSlopY: CGFloat = 3
@@ -277,8 +277,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
 
     /// 歌词字体：圆体 + 半粗，比原来的粗黑体柔和；中文自动回落到苹方
     private static let lyricFont: UIFont = {
-        let base = UIFont.systemFont(ofSize: 22, weight: .semibold)
-        if let d = base.fontDescriptor.withDesign(.rounded) { return UIFont(descriptor: d, size: 22) }
+        let base = UIFont.systemFont(ofSize: 19, weight: .semibold)
+        if let d = base.fontDescriptor.withDesign(.rounded) { return UIFont(descriptor: d, size: 19) }
         return base
     }()
 
@@ -637,13 +637,13 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             let l = LyricLabel()
             let para = NSMutableParagraphStyle()
             para.alignment = .center
-            para.lineHeightMultiple = 1.14
-            para.lineSpacing = 1
+            para.lineHeightMultiple = 1.08
+            para.lineSpacing = 0
             l.attributedText = NSAttributedString(string: line.text, attributes: [
                 .font: PlayerViewController.lyricFont,
                 .foregroundColor: UIColor.white,
                 .paragraphStyle: para,
-                .kern: 0.5,
+                .kern: 0.3,
             ])
             l.textAlignment = .center
             l.numberOfLines = 0

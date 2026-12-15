@@ -520,10 +520,34 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     }
 
     @objc private func edgePanned(_ g: UIScreenEdgePanGestureRecognizer) {
+        // 跟手的侧滑返回：内容随手指右移并渐隐，松手时超过 30% 宽度或速度够快就返回，否则弹回
         guard sub != nil else { return }
-        if g.state == .ended {
-            let tx = g.translation(in: view).x
-            if tx > 60 { goBack() }
+        let w = max(1, view.bounds.width)
+        let tx = max(0, g.translation(in: view).x)
+        switch g.state {
+        case .changed:
+            scrollView.transform = CGAffineTransform(translationX: tx * 0.6, y: 0)
+            scrollView.alpha = 1 - min(0.5, tx / w * 0.8)
+        case .ended, .cancelled:
+            let vx = g.velocity(in: view).x
+            if g.state == .ended && (tx > w * 0.3 || vx > 700) {
+                UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseIn], animations: {
+                    self.scrollView.transform = CGAffineTransform(translationX: w * 0.4, y: 0)
+                    self.scrollView.alpha = 0
+                }, completion: { _ in
+                    self.goBack()
+                    self.scrollView.transform = .identity
+                    UIView.animate(withDuration: 0.22) { self.scrollView.alpha = 1 }
+                })
+            } else {
+                UIView.animate(withDuration: 0.35, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0,
+                               options: [.allowUserInteraction]) {
+                    self.scrollView.transform = .identity
+                    self.scrollView.alpha = 1
+                }
+            }
+        default:
+            break
         }
     }
 
