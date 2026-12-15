@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 struct Settings: Codable {
     var quality: String = "exhigh"
@@ -78,12 +79,59 @@ struct AppState: Codable {
     }
 }
 
+/// 账号凭据只存 Keychain，不写入 state.json 明文。
+enum KeychainStore {
+    private static let service = "com.mingkang.music.credentials"
+
+    static func set(_ value: String, for key: String) {
+        guard let data = value.data(using: .utf8) else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key,
+        ]
+        SecItemDelete(query as CFDictionary)
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(add as CFDictionary, nil)
+    }
+
+    static func string(for key: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func delete(_ key: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key,
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+}
+
 final class Store {
     static let shared = Store()
 
     var state: AppState
     private let stateURL: URL
     let musicDir: URL
+    private let saveQueue = DispatchQueue(label: "com.mingkang.music.store.save", qos: .utility)
+    private let saveLock = NSLock()
+    private var pendingSave: DispatchWorkItem?
+    private var lastSavedCookie = ""
+    private var lastSavedToken = ""
 
     private var localIndex: [String: Song] = [:]
     private(set) var localStems: Set<String> = []
@@ -105,6 +153,17 @@ final class Store {
         } else {
             state = AppState()
         }
+        // 旧版本把 cookie / token 明文存在 state.json：启动时读出来迁移到 Keychain，磁盘文件不再保留凭据
+        let diskCookie = state.cookie
+        let diskToken = state.bodian.token
+        let keyCookie = KeychainStore.string(for: "netease_cookie") ?? ""
+        let keyToken = KeychainStore.string(for: "bodian_token") ?? ""
+        if keyCookie.isEmpty, !diskCookie.isEmpty { KeychainStore.set(diskCookie, for: "netease_cookie") }
+        if keyToken.isEmpty, !diskToken.isEmpty { KeychainStore.set(diskToken, for: "bodian_token") }
+        state.cookie = keyCookie.isEmpty ? diskCookie : keyCookie
+        state.bodian.token = keyToken.isEmpty ? diskToken : keyToken
+        lastSavedCookie = state.cookie
+        lastSavedToken = state.bodian.token
         if state.deviceId.isEmpty {
             state.deviceId = Store.randomHex(16)
         }
@@ -112,7 +171,7 @@ final class Store {
         loadLocalIndex()
         rebuildFavKeySet()
         refreshLocalStems()
-        save()
+        writePersistedState()
     }
 
     /// 修复历史版本把无损 FLAC 等格式一律存成 .mp3 的文件：
@@ -141,8 +200,62 @@ final class Store {
         return out
     }
 
+    /// 写入磁盘的状态副本不包含 cookie / token（它们保存在 Keychain）。
+    private func persistedState() -> AppState {
+        var copy = state
+        copy.cookie = ""
+        copy.bodian.token = ""
+        return copy
+    }
+
+    private func encodedPersistedState() -> Data? {
+        try? JSONEncoder().encode(persistedState())
+    }
+
+    private func writePersistedState() {
+        guard let d = encodedPersistedState() else { return }
+        try? d.write(to: stateURL, options: .atomic)
+    }
+
+    /// 凭据有变化时才访问 Keychain；退出登录会清空对应条目。
+    private func syncSecrets() {
+        let cookie = state.cookie
+        if cookie != lastSavedCookie {
+            if cookie.isEmpty { KeychainStore.delete("netease_cookie") }
+            else { KeychainStore.set(cookie, for: "netease_cookie") }
+            lastSavedCookie = cookie
+        }
+        let token = state.bodian.token
+        if token != lastSavedToken {
+            if token.isEmpty { KeychainStore.delete("bodian_token") }
+            else { KeychainStore.set(token, for: "bodian_token") }
+            lastSavedToken = token
+        }
+    }
+
+    /// 防抖合并写：连续收藏 / 最近播放只编码一次，并在后台串行队列落盘，不阻塞主线程。
     func save() {
-        if let d = try? JSONEncoder().encode(state) {
+        syncSecrets()
+        guard let d = encodedPersistedState() else { return }
+        let url = stateURL
+        let work = DispatchWorkItem { try? d.write(to: url, options: .atomic) }
+        saveLock.lock()
+        pendingSave?.cancel()
+        pendingSave = work
+        saveLock.unlock()
+        saveQueue.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
+    /// 退到后台时立刻把待写入状态落盘，避免 0.35 秒防抖窗口内被系统挂起。
+    func flush() {
+        syncSecrets()
+        let data = encodedPersistedState()
+        saveLock.lock()
+        pendingSave?.cancel()
+        pendingSave = nil
+        saveLock.unlock()
+        saveQueue.sync {
+            guard let d = data else { return }
             try? d.write(to: stateURL, options: .atomic)
         }
     }

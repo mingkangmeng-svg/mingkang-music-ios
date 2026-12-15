@@ -4,8 +4,8 @@
 
 - 应用名：明康音乐
 - Bundle ID：`com.mingkang.music`
-- 版本：1.0.11 (1011)
-- 最低系统：iOS 14.0
+- 版本：1.0.15 (1015)
+- 最低系统：iOS 17.0
 - 工程文件：`MingkangMusic.xcodeproj`（用 Xcode 打开，已带共享 Scheme `MingkangMusic`）
 
 ## 0.5 不再弹播放错误
@@ -66,7 +66,7 @@
 
 ## 2. 在 Mac 上构建
 
-1. 安装 Xcode（App Store 或 Apple Developer 下载，建议 Xcode 14 及以上）。
+1. 安装 Xcode（App Store 或 Apple Developer 下载，建议 Xcode 16 及以上；编译 Liquid Glass 分支需要 Xcode 26）。
 2. 解压源码，双击 `MingkangMusic/MingkangMusic.xcodeproj`。
 3. 选中左侧工程 `MingkangMusic` → Target `MingkangMusic` → **Signing & Capabilities**：
    - 勾选 **Automatically manage signing**；
@@ -305,7 +305,7 @@ MingkangMusic/
 
 ## iOS 26 专用与界面回退
 
-- 最低系统版本上调至 iOS 26.0，构建工作流使用 macos-26；移除 Live Liquid Glass 的老系统毛玻璃降级分支，统一使用系统玻璃材质。
+- 最低系统版本上调至 iOS 26.0，构建工作流使用 macos-26；移除 Live Liquid Glass 的老系统毛玻璃降级分支，统一使用系统玻璃材质。（注：文末「构建配置、安全与性能综合修复」已重新将部署目标降到 iOS 17.0 并补回可用性判断与低版本降级。）
 - 首页与各子页面背景恢复为原来的纯色（移除柔光渐变背景层，减少渐变合成开销）。
 - 热歌榜卡片恢复原来的黑灰渐变样式，去掉旋转唱片与扫光动画。
 - 设置等子页面返回按钮整体上移，更贴近状态栏。
@@ -423,3 +423,25 @@ MingkangMusic/
 
 - 进入热歌榜命中缓存时改为静态展示（`renderSongList` 新增 `animated` 参数），不再播放淡入上浮的入场动画；网络数据返回后优先调用 `refreshSongListInPlace` 原地刷新：歌曲 key 完全一致时直接跳过重建，有变化也只替换行内容、不重建整页、不播动画，并在补行完成后恢复原滚动位置，解决“内容已显示出来还会再跳一下”的问题。
 - 首页每日推荐从缓存展示以及后台静默刷新同样改为原地刷新并跳过相同内容，返回首页 / 切换回首页时缓存内容直接静态显示，避免重复入场动画与列表重建造成的跳动。
+
+## AirPlay 长音频稳定版检查与优化
+
+- 核对本版新增的优化：长音频路由策略（`.longFormAudio`）、封面 JPEG 复用、换歌时提前刷新锁屏信息、远程控制命令显式启用、进度定时器限 60Hz、首页封面按 48pt 位移节流扫描并提前结束遍历，逻辑均保留。
+- 修复启动即抢音频焦点：`AudioSessionSetup` 拆分为只配置类别 / 路由策略的 `configure()` 和真正播放在用的 `activate()`；App 启动时只配置不激活，不会打断其他 App 正在播放的音频。
+- 修复切歌解析期间元数据串歌：新增 `attachedSongKey` 记录真正挂到 AVPlayer 上的歌曲，封面加载完成与路由变化补发 `externalMetadata` 时只在播放项确实是当前歌时才写入，避免 AirPlay 上出现新歌信息配上一首音频 / 封面的错配。
+- 优化换歌时锁屏信息写入：`prepareNowPlaying` 直接把新歌时长与 0 秒进度传给 `updateNowPlaying(durationOverride:elapsedOverride:)`，不再先按上一首播放项写入旧时长 / 旧进度再覆盖。
+- 修复程序滚动结束漏加载封面：`loadVisibleCovers` 内同步扫描位置 `lastCoverScanY`，并在 `scrollViewDidEndScrollingAnimation` 补扫一次，避免最后不足 48pt 的位移漏掉封面。
+
+## 构建配置、安全与性能综合修复
+
+- **构建配置统一**：部署目标由 iOS 26.0 降为 iOS 17.0；`GlassBackground` / `GlassIconButton` / `LiquidGlass` 的 `UIGlassEffect`、`UIGlassContainerEffect`、`UIButton.Configuration.glass()` 等 iOS 26 API 全部加入 `#available(iOS 26.0, *)` 判断，低版本自动退回系统毛玻璃和半透明圆形按钮；Dock 选中镜片在低版本用 `contentView` 底色模拟灰色染色。
+- **版本号统一**：`project.pbxproj` 的 `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` 统一为 `1.0.15` / `1015`，`Info.plist` 改为引用 `$(MARKETING_VERSION)`、`$(CURRENT_PROJECT_VERSION)`；README 顶部同步为版本 1.0.15 (1015)、最低系统 iOS 17.0。
+- **账号凭据进 Keychain**：新增 `KeychainStore`（`Security` 框架，`AfterFirstUnlockThisDeviceOnly`），网易云 cookie 与波点 token 改存 Keychain；`state.json` 不再写入明文凭据，旧版本明文会在启动时自动迁移并从磁盘清除。
+- **状态写入去抖**：`Store.save()` 编码后合并 0.35 秒内的连续写入，在后台串行队列原子写盘；进入后台时 `SceneDelegate` 调用 `flush()` 立即落盘。
+- **长列表复用**：歌曲列表改为 `SongListView` + `SongCardView` 复用池，只创建视口上下各一屏左右的卡片，滚出视口即回收重绑定；收藏 200+ 首也不再一次性创建全部行和封面，封面按进入视口加载。
+- **网络请求可取消**：`HTTP` 的 JSON / 文本 / 音频数据与文件下载改用 `URLSession.data(for:)` / `download(for:)`，`Task.cancel()` 会真正中断请求；播放地址解析与失败兜底下载统一由可取消的 `playTask` 管理，切歌时会取消尚未完成的无损下载，不再继续下完才丢弃。
+- **无损缓冲提示**：播放无损 / FLAC 需要先整首落盘时显示「正在缓冲无损音质…」。
+- **AirPlay 稳定性**：`routeChangeNotification` 读取 `previousRoute`，仅上一个输出是有线耳机 / 蓝牙等私密设备时才自动暂停，AirPlay 断连不再被当成拔耳机而暂停本机播放；播放页右上角新增 `AVRoutePickerView` AirPlay 选路按钮。
+- **缓存上限**：`CacheManager` 在 15 天过期清理之外新增 2GB 播放缓存上限，按最近访问时间淘汰最旧的整首音频缓存（跳过正在播放文件、不动 `Documents/Music` 已下载歌曲），新缓存落盘后也会触发检查。
+- **预取与重试修复**：`prefetchNext` 对波点歌曲使用与 `makeItem` 一致的 `standard` 音质 key，`urlCache` 超过 8 条改为只淘汰最旧一条；连续失败阈值统一为 3 次；单曲循环自动重播前补调 `activateSession()`。
+- **ATS 收紧**：`Info.plist` 移除全量 `NSAllowsArbitraryLoads`，改为 `NSAllowsArbitraryLoadsForMedia` + 网易云 / 酷我相关域名例外，保留媒体与已知 CDN 的兼容性。

@@ -190,6 +190,143 @@ final class AvatarMenuView: UIView {
     @objc private func dismissTapped() { dismissMenu() }
 }
 
+/// 可复用歌曲列表容器：只创建可视区域上下各一屏左右的 SongCardView，
+/// 离开视口就回收到池子复用，避免长列表一次性把所有行和封面都建出来。
+final class SongListView: UIView {
+    var onNeedCard: ((Song) -> SongCardView)?
+    var onBindCard: ((SongCardView, Int, Song) -> Void)?
+    private(set) var rows: [Song] = []
+    private let rowHeight: CGFloat = 76
+    private let spacing: CGFloat = 8
+    private var heightConstraint: NSLayoutConstraint!
+    private var visibleCards: [Int: SongCardView] = [:]
+    private var recycled: [SongCardView] = []
+    private let emptyLabel = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+        clipsToBounds = false
+        heightConstraint = heightAnchor.constraint(equalToConstant: 64)
+        heightConstraint.isActive = true
+        emptyLabel.text = "没有找到歌曲"
+        emptyLabel.font = .systemFont(ofSize: 14)
+        emptyLabel.textColor = .sub
+        emptyLabel.textAlignment = .center
+        emptyLabel.isHidden = true
+        addSubview(emptyLabel)
+    }
+    convenience init() { self.init(frame: .zero) }
+    required init?(coder: NSCoder) { fatalError("init(coder:)") }
+
+    private var contentHeight: CGFloat {
+        rows.isEmpty ? 64 : CGFloat(rows.count) * rowHeight + CGFloat(max(0, rows.count - 1)) * spacing
+    }
+
+    func setRows(_ newRows: [Song], scrollView: UIScrollView) {
+        let oldRows = rows
+        rows = newRows
+        // 原地刷新时，同一位置还是同一首歌的可见卡片直接保留，避免封面闪一下；其余回收复用
+        let dropped = visibleCards.filter { entry in
+            !(entry.key < newRows.count && entry.key < oldRows.count && oldRows[entry.key].key == newRows[entry.key].key)
+        }
+        for (index, card) in dropped {
+            card.removeFromSuperview()
+            recycled.append(card)
+            visibleCards.removeValue(forKey: index)
+        }
+        heightConstraint.constant = contentHeight
+        emptyLabel.isHidden = !rows.isEmpty
+        setNeedsLayout()
+        scrollView.layoutIfNeeded()
+        // 保留的卡片也要重绑闭包（队列快照可能已变化）
+        for (index, card) in visibleCards where index < rows.count {
+            onBindCard?(card, index, rows[index])
+        }
+        updateVisible(in: scrollView, force: true)
+    }
+
+    func recycleAll() {
+        for (_, card) in visibleCards {
+            card.removeFromSuperview()
+            recycled.append(card)
+        }
+        visibleCards.removeAll()
+        rows = []
+        heightConstraint.constant = 64
+        emptyLabel.isHidden = true
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        emptyLabel.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 64)
+        frameCards()
+    }
+
+    private func frameCards() {
+        guard bounds.width > 0 else { return }
+        let step = rowHeight + spacing
+        for (index, card) in visibleCards {
+            card.frame = CGRect(x: 0, y: CGFloat(index) * step, width: bounds.width, height: rowHeight)
+        }
+    }
+
+    /// 根据外层 scrollView 当前可视区域回收 / 创建卡片。
+    func updateVisible(in scrollView: UIScrollView, force: Bool = false) {
+        if !force, superview == nil { return }
+        guard !rows.isEmpty else {
+            for (_, card) in visibleCards {
+                card.removeFromSuperview()
+                recycled.append(card)
+            }
+            visibleCards.removeAll()
+            return
+        }
+        let rect = scrollView.convert(scrollView.bounds, to: self).insetBy(dx: 0, dy: -360)
+        let step = rowHeight + spacing
+        if rect.maxY < 0 || rect.minY > contentHeight {
+            for (_, card) in visibleCards {
+                card.removeFromSuperview()
+                recycled.append(card)
+            }
+            visibleCards.removeAll()
+            return
+        }
+        let first = max(0, min(rows.count - 1, Int(floor(max(0, rect.minY) / step))))
+        let last = max(0, min(rows.count - 1, Int(floor(max(0, rect.maxY) / step))))
+        let outside = visibleCards.filter { entry in entry.key < first || entry.key > last }
+        for (index, card) in outside {
+            card.removeFromSuperview()
+            recycled.append(card)
+            visibleCards.removeValue(forKey: index)
+        }
+        if first > last {
+            frameCards()
+            return
+        }
+        for i in first...last where visibleCards[i] == nil {
+            let card: SongCardView
+            if let reuse = recycled.popLast() {
+                card = reuse
+            } else if let made = onNeedCard?(rows[i]) {
+                card = made
+            } else {
+                continue
+            }
+            card.frame = CGRect(x: 0, y: CGFloat(i) * step, width: max(1, bounds.width), height: rowHeight)
+            if card.superview !== self { addSubview(card) }
+            visibleCards[i] = card
+            onBindCard?(card, i, rows[i])
+            card.row.loadCoverIfNeeded()
+        }
+        frameCards()
+    }
+
+    func refreshFav() {
+        for (_, card) in visibleCards { card.row.refreshFav(animated: false) }
+    }
+}
+
 final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFieldDelegate, UIGestureRecognizerDelegate {
 
     enum Tab: Int { case home = 0, search = 1, mine = 2 }
@@ -236,13 +373,8 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     private var bodianSynced = false
     private var neteaseFavSyncing = false
     private var neteaseFavSyncedAt = Date.distantPast
-    private var songRows: [SongRowView] = []
-    private var rowFillToken = 0
-    private var lastCoverScanY: CGFloat = -10_000
-    private weak var activeRowsStack: UIStackView?
+    private weak var activeListView: SongListView?
     private weak var activeHeaderLabel: UILabel?
-    private var activeRowsOptions = SongRowView.Options(showDownload: false, showFav: true)
-    private var activeRowsFavMenu = false
     private var edgePan: UIScreenEdgePanGestureRecognizer!
 
     // MARK: lifecycle
@@ -687,7 +819,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             Task { @MainActor [weak self] in self?.favoritesChanged() }
             return
         }
-        for row in songRows { row.refreshFav(animated: false) }
+        activeListView?.refreshFav()
         refreshAccountHeader()
         miniPlayer.refresh()
         if curTab == .mine {
@@ -826,9 +958,8 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     }
 
     private func clearContent() {
-        rowFillToken += 1
-        songRows = []
-        activeRowsStack = nil
+        activeListView?.recycleAll()
+        activeListView = nil
         activeHeaderLabel = nil
         for v in contentStack.arrangedSubviews {
             contentStack.removeArrangedSubview(v)
@@ -1399,8 +1530,6 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         clearContent()
         let list = dedupeSongs(input)
         shown = list
-        activeRowsOptions = options
-        activeRowsFavMenu = favMenu
 
         if dailyBanner {
             let banner = HotBannerView(title: "热歌榜", sub: "点这里查看热歌榜")
@@ -1417,14 +1546,33 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         activeHeaderLabel = headerRow.label
         contentStack.addArrangedSubview(headerRow.view)
 
-        let rowsStack = UIStackView()
-        rowsStack.axis = .vertical
-        rowsStack.spacing = 8
-        rowsStack.alignment = .fill
-        activeRowsStack = rowsStack
+        let listView = SongListView()
+        var cardOptions = options
+        if favMenu { cardOptions.showMore = true }
+        listView.onNeedCard = { song in
+            SongCardView(row: SongRowView(song: song, options: cardOptions))
+        }
+        listView.onBindCard = { [weak self, weak listView] card, index, song in
+            guard let self = self else { return }
+            let queue = listView?.rows ?? [song]
+            let row = card.row
+            row.rebind(song: song)
+            row.onTap = { [weak self] in self?.play(queue, at: index) }
+            row.onDownload = { [weak self, weak row] in
+                guard let self = self, let r = row else { return }
+                self.downloadSong(song, row: r)
+            }
+            row.onFav = { [weak self, weak row] in self?.toggleFav(song, row: row) }
+            if favMenu {
+                row.onMore = { [weak self] in self?.showSongMenu(song) }
+            } else {
+                row.onMore = nil
+            }
+        }
+        activeListView = listView
 
         func fillRows(_ rows: [Song]) {
-            self.fillRows(rows, into: rowsStack, options: options, favMenu: favMenu)
+            listView.setRows(rows, scrollView: self.scrollView)
         }
 
         if filterable && list.count > 10 {
@@ -1464,52 +1612,17 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             contentStack.addArrangedSubview(f)
         }
 
-        contentStack.addArrangedSubview(rowsStack)
+        contentStack.addArrangedSubview(listView)
+        scrollView.layoutIfNeeded()
         fillRows(list)
         if animated { animateContentIn() }
     }
 
-    /// 分批把歌曲行填进指定 stack（每批 8 行，先让首屏出现，其余下一轮 runloop 补齐，避免长列表建卡掉帧）。
-    private func fillRows(_ rows: [Song], into rowsStack: UIStackView, options: SongRowView.Options, favMenu: Bool,
-                          completion: (() -> Void)? = nil) {
-        rowFillToken += 1
-        let token = rowFillToken
-        songRows = []
-        ImageLoader.shared.suppressFade = false
-        for v in rowsStack.arrangedSubviews {
-            rowsStack.removeArrangedSubview(v)
-            v.removeFromSuperview()
-        }
-        if rows.isEmpty {
-            let l = mkLabel("没有找到歌曲", size: 14, color: .sub)
-            l.textAlignment = .center
-            l.heightAnchor.constraint(equalToConstant: 64).isActive = true
-            rowsStack.addArrangedSubview(l)
-            completion?()
-            return
-        }
-        func addBatch(_ start: Int) {
-            guard token == self.rowFillToken, rowsStack.superview != nil else { return }
-            let end = min(start + 8, rows.count)
-            for i in start..<end {
-                rowsStack.addArrangedSubview(self.makeSongCard(rows[i], queue: rows, index: i, options: options, favMenu: favMenu))
-            }
-            if end < rows.count {
-                DispatchQueue.main.async { addBatch(end) }
-            } else {
-                self.scrollView.layoutIfNeeded()
-                self.loadVisibleCovers()
-                completion?()
-            }
-        }
-        addBatch(0)
-    }
-
-    /// 列表已在屏幕上时原地刷新：内容相同直接跳过；有变化只替换行内容，不重建整页、不播放入场动画，
-    /// 并在补行完成后恢复原滚动位置，避免网络数据返回时页面“再跳一下”。返回 false 表示当前没有可复用的列表。
+    /// 列表已在屏幕上时原地刷新：内容相同直接跳过；有变化只更新复用列表的数据源，
+    /// 不重建整页、不播放入场动画，并保持当前滚动位置，避免网络数据返回时页面“再跳一下”。
     @discardableResult
     private func refreshSongListInPlace(_ input: [Song], header: String? = nil) -> Bool {
-        guard let rowsStack = activeRowsStack, rowsStack.superview != nil else { return false }
+        guard let listView = activeListView, listView.superview != nil else { return false }
         let list = dedupeSongs(input)
         if let h = header, activeHeaderLabel?.text != h { activeHeaderLabel?.text = h }
         let oldKeys = shown.map { $0.key }
@@ -1517,32 +1630,12 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         if oldKeys == newKeys { return true }
         shown = list
         let offset = scrollView.contentOffset
-        fillRows(list, into: rowsStack, options: activeRowsOptions, favMenu: activeRowsFavMenu) { [weak self, weak rowsStack] in
-            guard let self = self, let rowsStack = rowsStack, self.activeRowsStack === rowsStack else { return }
-            let maxY = max(0, self.scrollView.contentSize.height - self.scrollView.bounds.height + self.scrollView.adjustedContentInset.bottom)
-            let y = min(max(offset.y, 0), maxY)
-            self.scrollView.setContentOffset(CGPoint(x: offset.x, y: y), animated: false)
-        }
+        listView.setRows(list, scrollView: scrollView)
+        let maxY = max(0, scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
+        let y = min(max(offset.y, 0), maxY)
+        scrollView.setContentOffset(CGPoint(x: offset.x, y: y), animated: false)
+        listView.updateVisible(in: scrollView, force: true)
         return true
-    }
-
-    private func makeSongCard(_ song: Song, queue: [Song], index: Int, options: SongRowView.Options, favMenu: Bool) -> UIView {
-        var opts = options
-        if favMenu { opts.showMore = true }
-        let row = SongRowView(song: song, options: opts)
-        row.onTap = { [weak self] in self?.play(queue, at: index) }
-        row.onDownload = { [weak self, weak row] in
-            guard let self = self, let r = row else { return }
-            self.downloadSong(song, row: r)
-        }
-        row.onFav = { [weak self, weak row] in
-            self?.toggleFav(song, row: row)
-        }
-        if favMenu {
-            row.onMore = { [weak self] in self?.showSongMenu(song) }
-        }
-        songRows.append(row)
-        return cardWrap(row, height: 76)
     }
 
     // MARK: actions
@@ -1638,19 +1731,9 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
     // MARK: scroll
 
-    /// 只给即将进入可视区域（上下各多预加载一屏左右）的行加载封面
+    /// 通知复用列表按当前视口回收 / 重建卡片，新进入视口的行会立即按需加载封面。
     private func loadVisibleCovers() {
-        guard !songRows.isEmpty else { return }
-        let visible = scrollView.bounds.insetBy(dx: 0, dy: -360)
-        for row in songRows where !row.hasLoadedCover {
-            guard let card = row.superview else { continue }
-            let r = card.convert(card.bounds, to: scrollView)
-            // 行是按从上到下的顺序建的：过了可视区下沿后面的就都不用看了（长榜单每帧少几百次坐标换算）
-            if r.minY > visible.maxY && r.height > 0 { break }
-            if r.maxY >= visible.minY && r.minY <= visible.maxY {
-                row.loadCoverIfNeeded()
-            }
-        }
+        activeListView?.updateVisible(in: scrollView, force: true)
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -1661,10 +1744,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard scrollView === self.scrollView else { return }
-        // 120Hz 下 didScroll 每秒触发 120 次：位移不到 48pt 不扫描，停下时 didEnd* 还会再补扫一次
-        if abs(scrollView.contentOffset.y - lastCoverScanY) < 48 { return }
-        lastCoverScanY = scrollView.contentOffset.y
-        loadVisibleCovers()
+        activeListView?.updateVisible(in: scrollView)
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
@@ -1684,5 +1764,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
         guard scrollView === self.scrollView else { return }
         ImageLoader.shared.suppressFade = false
+        // 程序滚动（如回到顶部）结束时补扫一次，避免最后不足 48pt 的位移漏掉封面
+        loadVisibleCovers()
     }
 }

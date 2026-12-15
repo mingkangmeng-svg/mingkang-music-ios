@@ -11,6 +11,8 @@ import MediaPlayer
 enum AudioSessionSetup {
     private static var longFormUnsupported = false
 
+    /// 只配置类别与长音频路由策略，不激活会话。
+    /// 这样 App 启动时不会抢占其他应用正在播放的音频；真正播放在 `activate()` 里再激活。
     static func configure() {
         let session = AVAudioSession.sharedInstance()
         if !longFormUnsupported {
@@ -25,7 +27,12 @@ enum AudioSessionSetup {
         } else if session.category != .playback {
             try? session.setCategory(.playback, mode: .default, options: [])
         }
-        try? session.setActive(true)
+    }
+
+    /// 准备播放、接来电恢复或响应远程播放命令时调用：配置会话并激活。
+    static func activate() {
+        configure()
+        try? AVAudioSession.sharedInstance().setActive(true)
     }
 }
 
@@ -68,8 +75,12 @@ final class Player {
     /// 预解析好的播放地址，切歌时直接用，省掉等接口的时间
     private var urlCache: [String: (url: String, at: Date)] = [:]
     private var artworkKey = ""
+    /// 当前真正挂到 AVPlayer 上的歌曲 key：封面 / 路由元数据只写到对应播放项，避免切歌解析期间误改上一首
+    private var attachedSongKey = ""
     private var artworkImage: UIImage?
     private var artworkTask: Task<Void, Never>?
+    /// 播放地址解析 / 失败兜底下载任务：切歌时取消，未下完的无损 FLAC 不会继续占流量
+    private var playTask: Task<Void, Never>?
     /// 封面的 JPEG 数据只在下载完成时编码一次（后台线程），AirPlay 元数据反复刷新时直接复用，不在主线程重复编码
     private var artworkJPEG: Data?
     private var lastRepublish = Date.distantPast
@@ -130,7 +141,7 @@ final class Player {
 
     /// 确保音频会话可用（回到前台、被来电打断后重新播放都需要）。
     private func activateSession() {
-        AudioSessionSetup.configure()
+        AudioSessionSetup.activate()
     }
 
     // MARK: - 通知 / 远程控制
@@ -171,17 +182,31 @@ final class Player {
             }
         }
 
-        // 拔耳机自动暂停，避免突然外放。
+        // 拔耳机自动暂停，避免突然外放；AirPlay 网络抖动掉线不算拔耳机，不能暂停本机播放。
         routeObs = NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification,
                                                            object: nil, queue: .main) { [weak self] note in
             guard let self = self,
                   let info = note.userInfo,
                   let raw = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
                   let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
+            let previous = info[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+            let previousPorts = previous?.outputs ?? []
+            let wasAirPlay = previousPorts.contains { $0.portType == .airPlay }
+            let wasPrivateOutput = previousPorts.contains { port in
+                switch port.portType {
+                case .headphones, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .usbAudio:
+                    return true
+                default:
+                    return false
+                }
+            }
             Task { @MainActor in
                 if reason == .oldDeviceUnavailable {
-                    self.av.pause()
-                    self.postState()
+                    // 只有上一个输出是耳机 / 蓝牙等私密设备时才暂停；AirPlay 断开继续用本机扬声器播放
+                    if wasPrivateOutput && !wasAirPlay {
+                        self.av.pause()
+                        self.postState()
+                    }
                 } else {
                     // AirPlay / 蓝牙 / 车机刚接入时，接收端错过了开播时发的歌名、封面，这里重新发一遍
                     self.republishMetadata()
@@ -272,7 +297,15 @@ final class Player {
         retried = false; retryStage = 0
         consecutiveFailures = 0
         resumeAfterReload = nil
-        Task { await playCurrent() }
+        schedulePlay()
+    }
+
+    private func schedulePlay() {
+        playTask?.cancel()
+        playTask = Task { [weak self] in
+            guard let self = self else { return }
+            await self.playCurrent()
+        }
     }
 
     func playCurrent() async {
@@ -289,7 +322,7 @@ final class Player {
         postState()
 
         let item = await makeItem(for: song)
-        guard myToken == token else { return }
+        guard myToken == token, !Task.isCancelled else { return }
         guard let item = item else {
             postState()
             return
@@ -307,12 +340,9 @@ final class Player {
             cleared[MPMediaItemPropertyArtwork] = nil
             MPNowPlayingInfoCenter.default().nowPlayingInfo = cleared
         }
-        updateNowPlaying()
-        // 播放项还是上一首的，时长 / 进度先按新歌重置
-        var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = 0
-        info[MPMediaItemPropertyPlaybackDuration] = song.duration > 0 ? Double(song.duration) / 1000.0 : nil
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        // 播放项还是上一首的，时长 / 进度直接按新歌的元数据写入，避免读到上一首的进度和时长后再覆盖
+        let metaDuration = song.duration > 0 ? Double(song.duration) / 1000.0 : 0
+        updateNowPlaying(durationOverride: metaDuration, elapsedOverride: 0)
         loadArtwork(for: song)
     }
 
@@ -334,6 +364,7 @@ final class Player {
             } else {
                 urlString = try await Services.resolveUrl(for: song, level: level)
             }
+            if Task.isCancelled { return nil }
             guard !urlString.isEmpty, let url = URL(string: urlString) else {
                 Toast.show("这首歌暂时拿不到播放地址")
                 return nil
@@ -345,12 +376,18 @@ final class Player {
             }
             let isFlac = url.path.lowercased().hasSuffix(".flac")
             if isFlac || (song.source != 1 && lv == "lossless") {
+                if CacheManager.shared.cachedAudio(for: song, level: lv) == nil {
+                    Toast.show("正在缓冲无损音质…")
+                }
                 if let d = await makeDownloadedItem(for: song, level: lv, urlString: urlString) { return d }
             }
             let headers = HTTP.audioHeaders(for: urlString)
             let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
             return AVPlayerItem(asset: asset)
+        } catch is CancellationError {
+            return nil
         } catch {
+            if Task.isCancelled { return nil }
             Toast.show("无法播放：\(HTTP.friendlyMessage(error))")
             return nil
         }
@@ -384,6 +421,7 @@ final class Player {
     private func attach(_ item: AVPlayerItem, for song: Song) {
         statusObs?.invalidate()
         statusObs = nil
+        attachedSongKey = song.key
         let sameArt = artworkKey == song.key + "|" + song.pic
         item.externalMetadata = metadataItems(for: song, artwork: sameArt ? artworkImage : nil)
         // 换歌时先清掉上一首的封面，避免锁屏 / AirPlay 继续显示旧封面
@@ -445,9 +483,11 @@ final class Player {
         let myToken = token
         retried = false; retryStage = 0
         consecutiveFailures = 0
-        Task {
+        playTask?.cancel()
+        playTask = Task { [weak self] in
+            guard let self = self else { return }
             let item = await self.makeItem(for: song)
-            guard myToken == self.token else { return }
+            guard myToken == self.token, !Task.isCancelled else { return }
             guard let item = item else {
                 self.postState()
                 return
@@ -460,7 +500,7 @@ final class Player {
     private func handleFailure() {
         guard let song = currentSong else { return }
         consecutiveFailures += 1
-        if consecutiveFailures > 6 {
+        if consecutiveFailures >= 3 {
             consecutiveFailures = 0
             Toast.show("连续播放失败，请检查网络后重试")
             postState()
@@ -483,9 +523,11 @@ final class Player {
             let level = ladder[retryStage - 1]
             token += 1
             let myToken = token
-            Task {
+            playTask?.cancel()
+            playTask = Task { [weak self] in
+                guard let self = self else { return }
                 let item = await self.makeDownloadedItem(for: song, level: level)
-                guard myToken == self.token else { return }
+                guard myToken == self.token, !Task.isCancelled else { return }
                 if let item = item {
                     self.attach(item, for: song)
                 } else {
@@ -513,7 +555,9 @@ final class Player {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             let tmp = dir.appendingPathComponent(UUID().uuidString + ".part")
             defer { try? fm.removeItem(at: tmp) }
+            try Task.checkCancellation()
             let resp = try await HTTP.downloadFile(url: urlString, headers: [:], to: tmp, timeout: 300)
+            try Task.checkCancellation()
             let size = ((try? fm.attributesOfItem(atPath: tmp.path))?[.size] as? NSNumber)?.intValue ?? 0
             if size < 10240 { return nil }
             let head = AudioFormat.head(path: tmp.path, length: 64)
@@ -524,7 +568,10 @@ final class Player {
             cache.removeOldAudio(for: song, level: level, keeping: final)
             try? fm.removeItem(at: final)
             try fm.moveItem(at: tmp, to: final)
+            cache.trimAudioCacheIfNeeded(playingPath: final.path)
             return AVPlayerItem(url: final)
+        } catch is CancellationError {
+            return nil
         } catch {
             return nil
         }
@@ -541,12 +588,12 @@ final class Player {
             return
         }
         guard let item = av.currentItem else {
-            Task { await playCurrent() }
+            schedulePlay()
             return
         }
         if item.status == .failed {
             retried = false; retryStage = 0
-            Task { await playCurrent() }
+            schedulePlay()
             return
         }
         if playing {
@@ -556,7 +603,7 @@ final class Player {
             if item.status == .readyToPlay {
                 av.play()
             } else {
-                Task { await playCurrent() }
+                schedulePlay()
             }
         }
         postState()
@@ -566,6 +613,7 @@ final class Player {
         guard !queue.isEmpty else { return }
         let mode = PlayMode(rawValue: Store.shared.state.settings.mode) ?? .order
         if auto && mode == .one {
+            activateSession()
             seek(to: 0)
             av.play()
             return
@@ -579,7 +627,7 @@ final class Player {
             index = (index + 1) % queue.count
         }
         plannedNext = nil
-        Task { await playCurrent() }
+        schedulePlay()
     }
 
     /// 下一首是哪首：顺序模式就是下一个，随机模式提前抽好并记住；单曲循环不需要。
@@ -604,11 +652,17 @@ final class Player {
         guard let n = planNext(), n < queue.count else { return }
         let song = queue[n]
         if Store.shared.localAudioPath(for: song) != nil { return }
-        let ck = song.key + "|" + Store.shared.state.settings.quality
+        // 波点歌曲固定走标准音质，预取 key 必须和 makeItem 一致，否则音质不是标准时预取白做
+        let lv = song.source == 1 ? "standard" : Store.shared.state.settings.quality
+        let ck = song.key + "|" + lv
         if let c = urlCache[ck], Date().timeIntervalSince(c.at) < 600 { return }
         Task {
-            guard let u = try? await Services.resolveUrl(for: song, level: nil), !u.isEmpty else { return }
-            if self.urlCache.count > 8 { self.urlCache.removeAll() }
+            guard let u = try? await Services.resolveUrl(for: song, level: lv), !u.isEmpty, !Task.isCancelled else { return }
+            // 超过 8 条时只淘汰最旧的一条，不整个清空
+            if self.urlCache[ck] == nil, self.urlCache.count >= 8,
+               let oldest = self.urlCache.min(by: { $0.value.at < $1.value.at })?.key {
+                self.urlCache.removeValue(forKey: oldest)
+            }
             self.urlCache[ck] = (u, Date())
             guard let url = URL(string: u) else { return }
             var r = URLRequest(url: url, timeoutInterval: 10)
@@ -631,7 +685,7 @@ final class Player {
         } else {
             index = (index - 1 + queue.count) % queue.count
         }
-        Task { await playCurrent() }
+        schedulePlay()
     }
 
     func seek(to t: Double) {
@@ -651,7 +705,7 @@ final class Player {
 
     // MARK: - 锁屏信息
 
-    private func updateNowPlaying() {
+    private func updateNowPlaying(durationOverride: Double? = nil, elapsedOverride: Double? = nil) {
         guard let song = currentSong else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             return
@@ -665,10 +719,10 @@ final class Player {
         else if !song.album.isEmpty { info[MPMediaItemPropertyAlbumTitle] = song.album }
         else { info[MPMediaItemPropertyAlbumTitle] = nil }
         info[MPNowPlayingInfoPropertyExternalContentIdentifier] = song.key
-        let d = duration
+        let d = durationOverride ?? duration
         if d > 0 {
             info[MPMediaItemPropertyPlaybackDuration] = d
-            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsedOverride ?? currentTime
         } else {
             // 时长未知时不要留着上一首的时长 / 进度，锁屏进度条会错
             info[MPMediaItemPropertyPlaybackDuration] = nil
@@ -789,14 +843,18 @@ final class Player {
         if Date().timeIntervalSince(lastRepublish) < 0.6 { return }
         lastRepublish = Date()
         ensureArtwork()
-        av.currentItem?.externalMetadata = metadataItems(for: song, artwork: artworkImage)
+        if attachedSongKey == song.key {
+            av.currentItem?.externalMetadata = metadataItems(for: song, artwork: artworkImage)
+        }
         updateNowPlaying()
         let key = song.key
         Task { @MainActor in
             // 接收端握手需要一点时间，稍后再补发一次
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             guard self.currentSong?.key == key else { return }
-            self.av.currentItem?.externalMetadata = self.metadataItems(for: song, artwork: self.artworkImage)
+            if self.attachedSongKey == key {
+                self.av.currentItem?.externalMetadata = self.metadataItems(for: song, artwork: self.artworkImage)
+            }
             self.updateNowPlaying()
         }
     }
@@ -825,8 +883,10 @@ final class Player {
             var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
             MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-            // 封面到了之后补进 AirPlay 元数据
-            self.av.currentItem?.externalMetadata = self.metadataItems(for: song, artwork: img)
+            // 封面到了之后补进 AirPlay 元数据；只写到确实是这首歌的播放项（切歌解析期间当前项可能还是上一首）
+            if self.attachedSongKey == song.key {
+                self.av.currentItem?.externalMetadata = self.metadataItems(for: song, artwork: img)
+            }
         }
     }
 

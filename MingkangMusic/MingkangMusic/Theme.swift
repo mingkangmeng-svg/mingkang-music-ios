@@ -92,12 +92,15 @@ func symbolImage(_ name: String, pointSize: CGFloat, weight: UIImage.SymbolWeigh
     UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight))
 }
 
-/// 通用玻璃底板：直接使用 iOS 26 的 Liquid Glass。
+/// 通用玻璃底板：iOS 26 使用系统 Liquid Glass，低版本自动退回系统毛玻璃材质。
 final class GlassBackground: UIVisualEffectView {
-    init(interactive: Bool = false, tint: UIColor? = nil, style: UIGlassEffect.Style = .regular) {
-        super.init(effect: LiquidGlass.effect(interactive: interactive, tint: tint, style: style))
+    init(interactive: Bool = false, tint: UIColor? = nil) {
+        super.init(effect: LiquidGlass.effect(interactive: interactive, tint: tint))
         clipsToBounds = true
         layer.cornerCurve = .continuous
+        if #unavailable(iOS 26.0), let tint = tint {
+            contentView.backgroundColor = tint
+        }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:)") }
 }
@@ -112,21 +115,46 @@ final class GlassIconButton: UIButton {
     init(symbol: String, pointSize: CGFloat, weight: UIImage.SymbolWeight = .semibold,
          tint: UIColor = .ink, style: GlassStyle = .regular) {
         super.init(frame: .zero)
-        var cfg: UIButton.Configuration
-        switch style {
-        case .regular: cfg = .glass()
-        case .prominent: cfg = .prominentGlass()
-        case .clear: cfg = .clearGlass()
-        }
-        cfg.image = symbolImage(symbol, pointSize: pointSize, weight: weight)
-        cfg.baseForegroundColor = tint
-        cfg.cornerStyle = .capsule
-        cfg.contentInsets = .zero
-        configuration = cfg
-        tintColor = tint
         addAction(UIAction { [weak self] _ in self?.onTap?() }, for: .touchUpInside)
+        if #available(iOS 26.0, *) {
+            var cfg: UIButton.Configuration
+            switch style {
+            case .regular: cfg = .glass()
+            case .prominent: cfg = .prominentGlass()
+            case .clear: cfg = .clearGlass()
+            }
+            cfg.image = symbolImage(symbol, pointSize: pointSize, weight: weight)
+            cfg.baseForegroundColor = tint
+            cfg.cornerStyle = .capsule
+            cfg.contentInsets = .zero
+            configuration = cfg
+        } else {
+            // iOS 26 以下没有 Liquid Glass：用带描边的半透明圆形按钮做视觉降级
+            setImage(symbolImage(symbol, pointSize: pointSize, weight: weight), for: .normal)
+            switch style {
+            case .regular:
+                backgroundColor = UIColor(hex: 0xFFFFFF, alpha: 0.72)
+                layer.borderColor = UIColor(white: 1, alpha: 0.45).cgColor
+            case .prominent:
+                backgroundColor = UIColor(hex: 0x111111, alpha: 0.78)
+                layer.borderColor = UIColor(white: 1, alpha: 0.35).cgColor
+            case .clear:
+                backgroundColor = UIColor(hex: 0xFFFFFF, alpha: 0.18)
+                layer.borderColor = UIColor(white: 1, alpha: 0.25).cgColor
+            }
+            layer.borderWidth = 1
+            layer.cornerCurve = .circular
+        }
+        tintColor = tint
     }
     required init?(coder: NSCoder) { fatalError("init(coder:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if #unavailable(iOS 26.0) {
+            layer.cornerRadius = min(bounds.width, bounds.height) / 2
+        }
+    }
 }
 
 extension UIControl {
@@ -278,22 +306,27 @@ func mkKeyWindow() -> UIWindow? {
     return scenes.first?.windows.first ?? UIApplication.shared.windows.first
 }
 
-/// iOS 26 Liquid Glass：直接使用官方 `UIGlassEffect` / `UIGlassContainerEffect`。
+/// 玻璃效果：iOS 26+ 使用官方 `UIGlassEffect` / `UIGlassContainerEffect`，低版本退回系统毛玻璃。
 enum LiquidGlass {
     /// 生成一块玻璃效果。`interactive` 打开后会有按压高光、跟随手指的液态反馈。
-    static func effect(interactive: Bool = false, tint: UIColor? = nil,
-                       style: UIGlassEffect.Style = .regular) -> UIGlassEffect {
-        let effect = UIGlassEffect(style: style)
-        effect.isInteractive = interactive
-        effect.tintColor = tint
-        return effect
+    static func effect(interactive: Bool = false, tint: UIColor? = nil) -> UIVisualEffect {
+        if #available(iOS 26.0, *) {
+            let effect = UIGlassEffect(style: .regular)
+            effect.isInteractive = interactive
+            effect.tintColor = tint
+            return effect
+        }
+        return UIBlurEffect(style: .systemThinMaterial)
     }
 
     /// 玻璃容器：把多个玻璃元素（如 Dock 底板与选中镜片）交给系统合并渲染。
-    static func container(spacing: CGFloat = 10) -> UIGlassContainerEffect {
-        let effect = UIGlassContainerEffect()
-        effect.spacing = spacing
-        return effect
+    static func container(spacing: CGFloat = 10) -> UIVisualEffect {
+        if #available(iOS 26.0, *) {
+            let effect = UIGlassContainerEffect()
+            effect.spacing = spacing
+            return effect
+        }
+        return UIBlurEffect(style: .systemChromeMaterial)
     }
 }
 

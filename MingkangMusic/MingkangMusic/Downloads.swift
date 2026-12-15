@@ -267,6 +267,8 @@ final class CacheManager {
     static let shared = CacheManager()
     /// 超过 15 天没有播放过的歌曲缓存会被自动清理
     static let expireInterval: TimeInterval = 15 * 24 * 3600
+    /// 播放缓存总量上限（2GB）：超出后按最近访问时间淘汰最旧的缓存，避免无损歌曲越听越占空间
+    static let maxAudioCacheBytes: Int64 = 2 * 1024 * 1024 * 1024
     private let autoCleanKey = "mk.cacheAutoCleanAt"
     private let autoCleanThrottle: TimeInterval = 6 * 3600
 
@@ -379,7 +381,7 @@ final class CacheManager {
     // MARK: 自动清理
 
     /// 自动清理超过 15 天没有播放过的歌曲缓存（按缓存文件最近访问时间判断），不清理已下载的歌曲。
-    /// 启动 / 回到前台时调用，6 小时内只执行一次。
+    /// 清理完再按 2GB 上限淘汰最旧的整首音频缓存；启动 / 回到前台时调用，6 小时内只执行一次。
     func autoCleanExpiredIfNeeded(playingPath: String? = nil) {
         let defaults = UserDefaults.standard
         let now = Date()
@@ -389,7 +391,7 @@ final class CacheManager {
         let cutoff = now.addingTimeInterval(-CacheManager.expireInterval)
         let dirs = [audioCacheDir, playTmpDir, LyricCache.dir]
         let keepPath = playingPath
-        DispatchQueue.global(qos: .utility).async {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
             let fm = FileManager.default
             for dir in dirs {
                 guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { continue }
@@ -402,6 +404,37 @@ final class CacheManager {
                         try? fm.removeItem(at: url)
                     }
                 }
+            }
+            self?.trimAudioCache(playingPath: playingPath)
+        }
+    }
+
+    /// 新缓存落盘后调用：后台检查并淘汰超出上限的旧缓存。
+    func trimAudioCacheIfNeeded(playingPath: String? = nil) {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            self?.trimAudioCache(playingPath: playingPath)
+        }
+    }
+
+    private func trimAudioCache(playingPath: String?) {
+        guard let names = try? fm.contentsOfDirectory(atPath: audioCacheDir.path) else { return }
+        var files: [(url: URL, size: Int64, date: Date)] = []
+        var total: Int64 = 0
+        for name in names where !name.hasSuffix(".part") {
+            let url = audioCacheDir.appendingPathComponent(name)
+            guard let attrs = try? fm.attributesOfItem(atPath: url.path) else { continue }
+            let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            let date = (attrs[.modificationDate] as? Date) ?? .distantPast
+            files.append((url, size, date))
+            total += size
+        }
+        guard total > CacheManager.maxAudioCacheBytes else { return }
+        files.sort { $0.date < $1.date }
+        for f in files {
+            if total <= CacheManager.maxAudioCacheBytes { break }
+            if let p = playingPath, f.url.path == p { continue }
+            if (try? fm.removeItem(at: f.url)) != nil {
+                total -= f.size
             }
         }
     }

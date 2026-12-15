@@ -239,7 +239,7 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
     }
     enum DownloadState: Equatable { case normal, busy, done }
 
-    let song: Song
+    private(set) var song: Song
     let options: Options
     var onTap: (() -> Void)?
     var onDownload: (() -> Void)?
@@ -492,6 +492,20 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
         favButton.layer.add(a, forKey: "pop")
     }
 
+    /// 列表复用：把卡片重新绑定到另一首歌（外层会同时重设点击 / 收藏 / 下载闭包）
+    func rebind(song newSong: Song) {
+        guard self.song.key != newSong.key || self.song.pic != newSong.pic else { return }
+        song = newSong
+        nameLabel.text = newSong.name
+        subLabel.text = newSong.subtitle
+        coverLoaded = false
+        cover.loadKey = nil
+        cover.image = nil
+        setDownloadState(Store.shared.isDownloaded(newSong) ? .done : .normal)
+        refreshFav(animated: false)
+        refreshPlayingState()
+    }
+
     func refreshDownload() {
         if Store.shared.isDownloaded(song) { setDownloadState(.done) }
     }
@@ -502,6 +516,31 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
         coverLoaded = true
         Services.loadCover(for: song, into: cover, size: 120)
     }
+}
+
+/// 列表卡片容器：白底圆角包住 SongRowView，配合 SongListView 复用卡片。
+final class SongCardView: UIView {
+    let row: SongRowView
+
+    init(row: SongRowView) {
+        self.row = row
+        super.init(frame: .zero)
+        backgroundColor = UIColor(hex: 0xFFFFFF, alpha: 0.96)
+        layer.cornerRadius = 18
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 1
+        layer.borderColor = UIColor(hex: 0x000000, alpha: 0.05).cgColor
+        layer.masksToBounds = true
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor),
+            row.topAnchor.constraint(equalTo: topAnchor),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:)") }
 }
 
 // MARK: - entry row (mine tab)
@@ -1030,6 +1069,11 @@ final class TabBarView: UIView, UIGestureRecognizerDelegate {
         lensGlass.isUserInteractionEnabled = false
         lensGlass.clipsToBounds = true
         lensGlass.layer.cornerCurve = .continuous
+        if #unavailable(iOS 26.0) {
+            // 低版本没有 UIGlassEffect.tintColor：用 contentView 底色模拟偏灰染色玻璃
+            glassView.contentView.backgroundColor = UIColor(white: 1, alpha: 0.72)
+            lensGlass.contentView.backgroundColor = UIColor(white: 0.52, alpha: 0.28)
+        }
         indicator.addSubview(lensGlass)
         glassContainer.contentView.addSubview(indicator)
 

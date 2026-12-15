@@ -1,5 +1,6 @@
 import UIKit
 import CoreImage
+import AVKit
 
 // MARK: - small custom views
 
@@ -377,6 +378,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     private let shade = GradientView()
     private let closeButton = GlassIconButton(symbol: "chevron.down", pointSize: 17, weight: .semibold,
                                               tint: .white, style: .clear)
+    private let routePicker = AVRoutePickerView(frame: .zero)
     private let pager = UIView()
     private let coverPage = CoverPageView()
     private var coverImage: UIImageView { coverPage.imageView }
@@ -459,6 +461,12 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
 
         closeButton.onTap = { [weak self] in self?.close() }
         view.addSubview(closeButton)
+        // AirPlay 选路按钮：播放页右上角直接选择输出设备（AirPods / HomePod / Apple TV 等）
+        routePicker.backgroundColor = .clear
+        routePicker.tintColor = .white
+        routePicker.activeTintColor = .white
+        routePicker.prioritizesVideoDevices = false
+        view.addSubview(routePicker)
         // 其他播放控制按钮保留统一的弹簧按压反馈（返回按钮使用系统 Liquid Glass 自带的交互反馈）；
         // 中央播放键圆圈保持固定不动，只有内部图标做切换动画
         [favButton, prevButton, nextButton].forEach { $0.addSpringPress(scale: 0.88) }
@@ -626,6 +634,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             let col2W = max(120, w - padX - col2X)
 
             closeButton.frame = CGRect(x: col1X, y: padTop, width: 38, height: 38)
+            let rightPadX = max(24, safe.right + 16)
+            routePicker.frame = CGRect(x: w - rightPadX - 38, y: padTop, width: 38, height: 38)
 
             let dotsH: CGFloat = 14
             let dotsY = h - padBottom - dotsH
@@ -664,6 +674,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             let topPad = max(34, safe.top + 8)
             let bottomPad = max(20, safe.bottom + 8)
             closeButton.frame = CGRect(x: padX, y: topPad, width: 40, height: 40)
+            routePicker.frame = CGRect(x: w - padX - 40, y: topPad, width: 40, height: 40)
 
             let ctrlH: CGFloat = 72
             let ctrlY = h - bottomPad - ctrlH

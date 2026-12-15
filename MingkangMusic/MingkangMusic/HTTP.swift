@@ -76,14 +76,21 @@ enum HTTP {
     @discardableResult
     static func data(url: String, method: String = "GET", headers: [String: String] = [:],
                      body: Data? = nil, timeout: TimeInterval = 15) async throws -> (Data, HTTPURLResponse) {
+        try Task.checkCancellation()
         do {
             return try await dataOnce(url: url, method: method, headers: headers, body: body, timeout: timeout)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch is TransientHTTPError where method == "GET" {
             try await Task.sleep(nanoseconds: 400_000_000)
             do {
                 return try await dataOnce(url: url, method: method, headers: headers, body: body, timeout: timeout)
+            } catch is CancellationError {
+                throw CancellationError()
             } catch let e2 as TransientHTTPError {
                 throw HTTPError(e2.message)
+            } catch {
+                throw error
             }
         } catch let e as TransientHTTPError {
             throw HTTPError(e.message)
@@ -92,6 +99,7 @@ enum HTTP {
 
     private static func dataOnce(url: String, method: String, headers: [String: String],
                                  body: Data?, timeout: TimeInterval) async throws -> (Data, HTTPURLResponse) {
+        try Task.checkCancellation()
         guard let u = URL(string: url) else { throw HTTPError("地址无效") }
         var req = URLRequest(url: u, timeoutInterval: timeout)
         req.httpMethod = method
@@ -99,19 +107,21 @@ enum HTTP {
         var h = headers
         if h["User-Agent"] == nil { h["User-Agent"] = UA }
         for (k, v) in h { req.setValue(v, forHTTPHeaderField: k) }
-        return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<(Data, HTTPURLResponse), Error>) in
-            session.dataTask(with: req) { data, resp, err in
-                if let err = err {
-                    if isTransient(err) { cont.resume(throwing: TransientHTTPError(message: err.localizedDescription)) }
-                    else { cont.resume(throwing: HTTPError(err.localizedDescription)) }
-                    return
-                }
-                guard let http = resp as? HTTPURLResponse else {
-                    cont.resume(throwing: HTTPError("网络无响应"))
-                    return
-                }
-                cont.resume(returning: (data ?? Data(), http))
-            }.resume()
+        do {
+            // 直接使用 async/await 的 URLSession 接口：Task.cancel() 会自动取消底层请求
+            let (data, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse else {
+                throw HTTPError("网络无响应")
+            }
+            return (data, http)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let e as URLError where e.code == .cancelled {
+            throw CancellationError()
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            if isTransient(error) { throw TransientHTTPError(message: error.localizedDescription) }
+            throw HTTPError(error.localizedDescription)
         }
     }
 
@@ -144,12 +154,18 @@ enum HTTP {
     }
 
     private static func audioData(_ req: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<(Data, HTTPURLResponse), Error>) in
-            audioSession.dataTask(with: req) { data, resp, err in
-                if let err = err { cont.resume(throwing: HTTPError(friendlyMessage(err))); return }
-                guard let http = resp as? HTTPURLResponse else { cont.resume(throwing: HTTPError("网络无响应")); return }
-                cont.resume(returning: (data ?? Data(), http))
-            }.resume()
+        try Task.checkCancellation()
+        do {
+            let (data, resp) = try await audioSession.data(for: req)
+            guard let http = resp as? HTTPURLResponse else { throw HTTPError("网络无响应") }
+            return (data, http)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let e as URLError where e.code == .cancelled {
+            throw CancellationError()
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            throw HTTPError(friendlyMessage(error))
         }
     }
 
@@ -157,6 +173,7 @@ enum HTTP {
     /// 整文件下载连续失败（如 -1103「资源超出最大大小」、CDN 分段响应异常）时，自动改用 1MB 分块 Range 下载兜底。
     static func downloadFile(url: String, headers: [String: String] = [:], to dest: URL,
                              timeout: TimeInterval = 300) async throws -> HTTPURLResponse {
+        try Task.checkCancellation()
         guard let u = URL(string: url) else { throw HTTPError("地址无效") }
         var h = audioHeaders(for: url)
         for (k, v) in headers { h[k] = v }
@@ -166,40 +183,33 @@ enum HTTP {
         var lastErr: Error?
         for attempt in 0..<2 {
             do {
-                return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<HTTPURLResponse, Error>) in
-                    audioSession.downloadTask(with: req) { tmp, resp, err in
-                        if let err = err {
-                            cont.resume(throwing: HTTPError(friendlyMessage(err)))
-                            return
-                        }
-                        guard let http = resp as? HTTPURLResponse, let tmp = tmp else {
-                            cont.resume(throwing: HTTPError("网络无响应"))
-                            return
-                        }
-                        if http.statusCode >= 400 {
-                            cont.resume(throwing: HTTPError("HTTP \(http.statusCode)"))
-                            return
-                        }
-                        do {
-                            let fm = FileManager.default
-                            try? fm.removeItem(at: dest)
-                            try fm.moveItem(at: tmp, to: dest)
-                            cont.resume(returning: http)
-                        } catch {
-                            cont.resume(throwing: error)
-                        }
-                    }.resume()
-                }
+                try Task.checkCancellation()
+                // URLSession 的 async download 接口支持随 Task 取消，切歌时不会把整首无损继续下完
+                let (tmp, resp) = try await audioSession.download(for: req)
+                guard let http = resp as? HTTPURLResponse else { throw HTTPError("网络无响应") }
+                if http.statusCode >= 400 { throw HTTPError("HTTP \(http.statusCode)") }
+                let fm = FileManager.default
+                try? fm.removeItem(at: dest)
+                try fm.moveItem(at: tmp, to: dest)
+                return http
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let e as URLError where e.code == .cancelled {
+                throw CancellationError()
             } catch {
+                if Task.isCancelled { throw CancellationError() }
                 lastErr = error
                 if attempt == 0 {
-                    try? await Task.sleep(nanoseconds: 600_000_000)
+                    do { try await Task.sleep(nanoseconds: 600_000_000) }
+                    catch { throw CancellationError() }
                     continue
                 }
             }
         }
         do {
             return try await downloadChunked(url: u, headers: h, to: dest)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw lastErr ?? error
         }
@@ -215,6 +225,7 @@ enum HTTP {
         var offset = 0
         var firstResp: HTTPURLResponse?
         while true {
+            try Task.checkCancellation()
             var req = URLRequest(url: url, timeoutInterval: 30)
             req.httpMethod = "GET"
             for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
