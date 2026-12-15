@@ -4,44 +4,158 @@ import UIKit
 final class HotBannerView: UIView {
     var onTap: (() -> Void)?
     private let gradient = CAGradientLayer()
+    private let glow = CAGradientLayer()
+    private let shimmer = CAGradientLayer()
+    private let disc = UIView()
+    private let discFill = CAGradientLayer()
+    private let discIcon = UIImageView()
+    private let pillLabel = InsetLabel()
+    private let titleLabel = UILabel()
+    private let subLabel = UILabel()
 
     init(title: String, sub: String) {
         super.init(frame: .zero)
-        gradient.colors = [UIColor(hex: 0x2C2C2E).cgColor, UIColor(hex: 0x48484A).cgColor]
-        gradient.startPoint = CGPoint(x: 0, y: 0)
-        gradient.endPoint = CGPoint(x: 1, y: 1)
-        gradient.cornerRadius = 18
-        layer.addSublayer(gradient)
+        backgroundColor = .clear
+        layer.cornerRadius = 24
+        layer.cornerCurve = .continuous
         clipsToBounds = true
 
-        let t = mkLabel(title, size: 22, weight: .bold, color: .white)
-        let s = mkLabel(sub, size: 13, color: UIColor.white.withAlphaComponent(0.9))
-        let st = UIStackView(arrangedSubviews: [t, s])
-        st.axis = .vertical
-        st.spacing = 4
-        st.alignment = .leading
-        st.isUserInteractionEnabled = false
-        st.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(st)
-        NSLayoutConstraint.activate([
-            st.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
-            st.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -18),
-            st.topAnchor.constraint(equalTo: topAnchor, constant: 16),
-            st.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16),
-        ])
+        gradient.colors = [UIColor(hex: 0x1B1B22).cgColor,
+                           UIColor(hex: 0x3A2028).cgColor,
+                           UIColor(hex: 0x9E2732).cgColor]
+        gradient.startPoint = CGPoint(x: 0, y: 0)
+        gradient.endPoint = CGPoint(x: 1, y: 1)
+        layer.addSublayer(gradient)
+
+        // 右上角的主色光晕
+        glow.type = .radial
+        glow.startPoint = CGPoint(x: 0.5, y: 0.5)
+        glow.endPoint = CGPoint(x: 1, y: 1)
+        glow.colors = [UIColor.accent.withAlphaComponent(0.42).cgColor,
+                       UIColor.accent.withAlphaComponent(0.10).cgColor,
+                       UIColor.clear.cgColor]
+        glow.locations = [0, 0.55, 1]
+        layer.addSublayer(glow)
+
+        // 缓慢扫过的高光
+        shimmer.colors = [UIColor.clear.cgColor,
+                          UIColor.white.withAlphaComponent(0.10).cgColor,
+                          UIColor.clear.cgColor]
+        shimmer.startPoint = CGPoint(x: 0, y: 0.5)
+        shimmer.endPoint = CGPoint(x: 1, y: 0.5)
+        layer.addSublayer(shimmer)
+
+        pillLabel.text = "TOP 100 · 实时热榜"
+        pillLabel.font = .systemFont(ofSize: 10.5, weight: .bold)
+        pillLabel.textColor = UIColor.white.withAlphaComponent(0.92)
+        pillLabel.backgroundColor = UIColor.white.withAlphaComponent(0.16)
+        pillLabel.layer.cornerRadius = 9
+        pillLabel.layer.masksToBounds = true
+        pillLabel.insets = UIEdgeInsets(top: 3, left: 8, bottom: 3, right: 8)
+        addSubview(pillLabel)
+
+        titleLabel.text = title
+        titleLabel.font = .systemFont(ofSize: 25, weight: .heavy)
+        titleLabel.textColor = .white
+        addSubview(titleLabel)
+
+        subLabel.text = sub
+        subLabel.font = .systemFont(ofSize: 13, weight: .medium)
+        subLabel.textColor = UIColor.white.withAlphaComponent(0.72)
+        addSubview(subLabel)
+
+        // 右侧会缓慢旋转的唱片
+        disc.layer.cornerRadius = 43
+        disc.layer.cornerCurve = .continuous
+        disc.clipsToBounds = true
+        disc.backgroundColor = UIColor(hex: 0x000000, alpha: 0.22)
+        addSubview(disc)
+        discFill.colors = [UIColor(hex: 0x3C3C46).cgColor, UIColor(hex: 0x111116).cgColor]
+        discFill.startPoint = CGPoint(x: 0, y: 0)
+        discFill.endPoint = CGPoint(x: 1, y: 1)
+        disc.layer.addSublayer(discFill)
+        discIcon.image = symbolImage("music.note", pointSize: 26, weight: .bold)
+        discIcon.tintColor = UIColor.white.withAlphaComponent(0.86)
+        discIcon.contentMode = .center
+        disc.addSubview(discIcon)
+
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+        heightAnchor.constraint(equalToConstant: 116).isActive = true
     }
     required init?(coder: NSCoder) { fatalError("init(coder:)") }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        let w = bounds.width, h = bounds.height
+        let discSide: CGFloat = 86
+        let discX = w - 18 - discSide
+        let discY = (h - discSide) / 2
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         gradient.frame = bounds
+        glow.frame = CGRect(x: w - 200, y: -130, width: 340, height: 340)
+        disc.frame = CGRect(x: discX, y: discY, width: discSide, height: discSide)
+        discFill.frame = disc.bounds
+        discIcon.frame = disc.bounds
         CATransaction.commit()
+
+        let pillSize = pillLabel.intrinsicContentSize
+        pillLabel.frame = CGRect(x: 20, y: 18, width: pillSize.width, height: pillSize.height)
+        titleLabel.frame = CGRect(x: 20, y: 44, width: discX - 34, height: 30)
+        subLabel.frame = CGRect(x: 20, y: 79, width: discX - 34, height: 18)
+
+        if shimmer.frame == .zero || shimmer.frame.height != h {
+            shimmer.frame = CGRect(x: 0, y: 0, width: 90, height: h)
+        }
+        startAnimationsIfNeeded()
     }
 
-    @objc private func tapped() { onTap?() }
+    private func startAnimationsIfNeeded() {
+        if disc.layer.animation(forKey: "spin") == nil {
+            let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+            spin.fromValue = 0
+            spin.toValue = CGFloat.pi * 2
+            spin.duration = 22
+            spin.repeatCount = .infinity
+            spin.timingFunction = CAMediaTimingFunction(name: .linear)
+            disc.layer.add(spin, forKey: "spin")
+        }
+        if shimmer.animation(forKey: "sweep") == nil {
+            let sweep = CABasicAnimation(keyPath: "position.x")
+            sweep.fromValue = -60
+            sweep.toValue = bounds.width + 60
+            sweep.duration = 5.5
+            sweep.repeatCount = .infinity
+            sweep.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            shimmer.add(sweep, forKey: "sweep")
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        UIView.animate(withDuration: 0.14, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+            self.transform = CGAffineTransform(scaleX: 0.975, y: 0.975)
+        }
+    }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        springBack()
+    }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        springBack()
+    }
+    private func springBack() {
+        UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.62, initialSpringVelocity: 0.6,
+                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.transform = .identity
+        }
+    }
+
+    @objc private func tapped() {
+        Haptic.light()
+        onTap?()
+    }
 }
 
 /// Root screen: 首页 / 搜索 / 我的 tabs, the header with the account pill, the mini player and the tab bar.
@@ -75,6 +189,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
     private let miniPlayer = MiniPlayerView()
     private let tabBar = TabBarView()
+    private let ambient = AmbientBackgroundView()
 
     // MARK: state
 
@@ -95,6 +210,10 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         super.viewDidLoad()
         view.backgroundColor = .page
         navigationItem.hidesBackButton = true
+
+        ambient.frame = view.bounds
+        ambient.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(ambient)
 
         buildHeader()
         buildSearchRow()
@@ -138,9 +257,11 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
         backButton.backgroundColor = UIColor(hex: 0x000000, alpha: 0.08)
         backButton.layer.cornerRadius = 19
+        backButton.layer.cornerCurve = .continuous
         backButton.tintColor = .ink
         backButton.setImage(symbolImage("chevron.left", pointSize: 15, weight: .semibold), for: .normal)
         backButton.onTap = { [weak self] in self?.goBack() }
+        backButton.isHidden = true
 
         titleLabel.text = "首页"
         titleLabel.font = .systemFont(ofSize: 36, weight: .bold)
@@ -207,7 +328,13 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         searchField.clearButtonMode = .whileEditing
         searchField.returnKeyType = .search
         searchField.delegate = self
-        searchField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 14, height: 1))
+        let lead = UIView(frame: CGRect(x: 0, y: 0, width: 38, height: 46))
+        let glassIcon = UIImageView(image: symbolImage("magnifyingglass", pointSize: 15, weight: .semibold))
+        glassIcon.tintColor = .sub
+        glassIcon.contentMode = .center
+        glassIcon.frame = CGRect(x: 13, y: 13, width: 18, height: 20)
+        lead.addSubview(glassIcon)
+        searchField.leftView = lead
         searchField.leftViewMode = .always
 
         goButton.setTitle("搜索", for: .normal)
@@ -239,6 +366,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.keyboardDismissMode = .onDrag
         scrollView.delegate = self
+        scrollView.backgroundColor = .clear
         view.addSubview(scrollView)
 
         contentStack.axis = .vertical
@@ -303,6 +431,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         super.viewDidLayoutSubviews()
         let w = view.bounds.width
         let h = view.bounds.height
+        ambient.frame = view.bounds
         let safe = view.safeAreaInsets
         let landscape = w > h
         if tabBar.vertical != landscape {
@@ -370,24 +499,64 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
     // MARK: chrome
 
+    private func tint(for tab: Tab) -> UIColor {
+        switch tab {
+        case .home: return .accent
+        case .search: return .indigo
+        case .mine: return .amber
+        }
+    }
+
     private func refreshChrome() {
-        backButton.isHidden = (sub == nil)
+        let newTitle: String
         if let s = sub {
             switch s {
-            case .hot: titleLabel.text = "热歌榜"
-            case .favorites: titleLabel.text = "我的收藏"
-            case .recent: titleLabel.text = "最近播放"
-            case .local: titleLabel.text = "本地歌曲"
-            case .playlist(_, let name): titleLabel.text = name
+            case .hot: newTitle = "热歌榜"
+            case .favorites: newTitle = "我的收藏"
+            case .recent: newTitle = "最近播放"
+            case .local: newTitle = "本地歌曲"
+            case .playlist(_, let name): newTitle = name
             }
         } else {
             switch curTab {
-            case .home: titleLabel.text = "首页"
-            case .search: titleLabel.text = "搜索"
-            case .mine: titleLabel.text = "我的"
+            case .home: newTitle = "首页"
+            case .search: newTitle = "搜索"
+            case .mine: newTitle = "我的"
+            }
+        }
+        if titleLabel.text != newTitle {
+            if titleLabel.text != nil && titleLabel.text != "" {
+                UIView.transition(with: titleLabel, duration: 0.22, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                    self.titleLabel.text = newTitle
+                }
+            } else {
+                titleLabel.text = newTitle
+            }
+        }
+        let showBack = (sub != nil)
+        if backButton.isHidden == showBack {
+            if showBack {
+                backButton.isHidden = false
+                backButton.alpha = 0
+                backButton.transform = CGAffineTransform(scaleX: 0.6, y: 0.6)
+                UIView.animate(withDuration: 0.36, delay: 0, usingSpringWithDamping: 0.68, initialSpringVelocity: 0.5,
+                               options: [.allowUserInteraction, .beginFromCurrentState]) {
+                    self.backButton.alpha = 1
+                    self.backButton.transform = .identity
+                }
+            } else {
+                UIView.animate(withDuration: 0.16, delay: 0, options: [.allowUserInteraction, .curveEaseIn, .beginFromCurrentState], animations: {
+                    self.backButton.alpha = 0
+                    self.backButton.transform = CGAffineTransform(scaleX: 0.6, y: 0.6)
+                }, completion: { _ in
+                    self.backButton.isHidden = true
+                    self.backButton.alpha = 1
+                    self.backButton.transform = .identity
+                })
             }
         }
         searchRow.isHidden = (curTab != .search)
+        ambient.setTint(tint(for: curTab), animated: true)
         view.setNeedsLayout()
     }
 
@@ -569,22 +738,28 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
     private func showLoading(_ text: String) {
         clearContent()
-        let box = UIView()
-        let l = mkLabel(text, size: 15, color: .sub, lines: 0)
-        l.textAlignment = .center
-        l.translatesAutoresizingMaskIntoConstraints = false
-        box.addSubview(l)
-        NSLayoutConstraint.activate([
-            l.topAnchor.constraint(equalTo: box.topAnchor, constant: 44),
-            l.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 12),
-            l.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -12),
-            l.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -44),
-        ])
-        contentStack.addArrangedSubview(box)
+        contentStack.addArrangedSubview(LoadingStateView(text: text))
     }
 
     private func showMessage(_ text: String) {
-        showLoading(text)
+        clearContent()
+        contentStack.addArrangedSubview(EmptyStateView(text: text))
+    }
+
+    /// 内容进场：前几项依次淡入上浮，其余直接显示，避免长列表卡顿。
+    private func animateContentIn() {
+        let views = contentStack.arrangedSubviews
+        for (i, v) in views.enumerated() {
+            if i >= 10 { continue }
+            v.alpha = 0
+            v.transform = CGAffineTransform(translationX: 0, y: 16)
+            UIView.animate(withDuration: 0.46, delay: Double(i) * 0.04,
+                           usingSpringWithDamping: 0.86, initialSpringVelocity: 0.4,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) {
+                v.alpha = 1
+                v.transform = .identity
+            }
+        }
     }
 
     private func sectionHeader(_ text: String, top: CGFloat = 6) -> UIView {
@@ -635,10 +810,11 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         return wrap
     }
 
-    private func cardWrap(_ inner: UIView, height: CGFloat, radius: CGFloat = 16) -> UIView {
+    private func cardWrap(_ inner: UIView, height: CGFloat, radius: CGFloat = 18) -> UIView {
         let c = UIView()
-        c.backgroundColor = UIColor(hex: 0xFFFFFF, alpha: 0.94)
+        c.backgroundColor = UIColor(hex: 0xFFFFFF, alpha: 0.96)
         c.layer.cornerRadius = radius
+        c.layer.cornerCurve = .continuous
         c.layer.borderWidth = 1
         c.layer.borderColor = UIColor(hex: 0x000000, alpha: 0.05).cgColor
         c.layer.masksToBounds = true
@@ -654,14 +830,18 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         return c
     }
 
-    private func makeTapCard(height: CGFloat, radius: CGFloat = 14, padH: CGFloat = 14, padRight: CGFloat = 14,
+    private func makeTapCard(height: CGFloat, radius: CGFloat = 16, padH: CGFloat = 14, padRight: CGFloat = 14,
                              onTap: @escaping () -> Void, build: (UIStackView) -> Void) -> UIControl {
-        let c = UIControl()
-        c.backgroundColor = UIColor(hex: 0xFFFFFF, alpha: 0.94)
+        let c = TapCardControl()
+        c.backgroundColor = UIColor(hex: 0xFFFFFF, alpha: 0.96)
         c.layer.cornerRadius = radius
+        c.layer.cornerCurve = .continuous
         c.layer.borderWidth = 1
         c.layer.borderColor = UIColor(hex: 0x000000, alpha: 0.05).cgColor
-        c.layer.masksToBounds = true
+        c.layer.shadowColor = UIColor(hex: 0x1C1C1E).cgColor
+        c.layer.shadowOpacity = 0.05
+        c.layer.shadowRadius = 10
+        c.layer.shadowOffset = CGSize(width: 0, height: 4)
         c.heightAnchor.constraint(equalToConstant: height).isActive = true
         c.addAction(UIAction { _ in onTap() }, for: .touchUpInside)
         let st = UIStackView()
@@ -800,6 +980,11 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             contentStack.addArrangedSubview(wrap)
             for q in recent {
                 let card = makeTapCard(height: 46, onTap: { [weak self] in self?.performSearch(q) }) { st in
+                    let icon = UIImageView(image: symbolImage("clock.arrow.circlepath", pointSize: 14, weight: .medium))
+                    icon.tintColor = .faint
+                    icon.contentMode = .center
+                    icon.widthAnchor.constraint(equalToConstant: 20).isActive = true
+                    st.addArrangedSubview(icon)
                     let l = mkLabel(q, size: 15, color: .ink)
                     l.setContentHuggingPriority(.defaultLow, for: .horizontal)
                     st.addArrangedSubview(l)
@@ -815,42 +1000,59 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         box.alignment = .fill
         box.addArrangedSubview(mkLabel("加载中…", size: 13, color: .sub))
         contentStack.addArrangedSubview(box)
+        animateContentIn()
 
         Task {
             let terms = await NeteaseAPI.hotSearch()
             await MainActor.run {
                 guard g == self.gen, self.curTab == .search, self.sub == nil else { return }
-                for v in box.arrangedSubviews {
-                    box.removeArrangedSubview(v)
-                    v.removeFromSuperview()
-                }
-                if terms.isEmpty {
-                    let retry = ClosureButton(type: .custom)
-                    retry.setTitle("热搜加载失败，点此重试", for: .normal)
-                    retry.setTitleColor(.accent, for: .normal)
-                    retry.titleLabel?.font = .systemFont(ofSize: 14)
-                    retry.contentHorizontalAlignment = .left
-                    retry.contentEdgeInsets = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
-                    retry.backgroundColor = UIColor(hex: 0xFFFFFF, alpha: 0.94)
-                    retry.layer.cornerRadius = 14
-                    retry.layer.borderWidth = 1
-                    retry.layer.borderColor = UIColor(hex: 0x000000, alpha: 0.05).cgColor
-                    retry.heightAnchor.constraint(equalToConstant: 46).isActive = true
-                    retry.onTap = { [weak self] in self?.showSearchHome() }
-                    box.addArrangedSubview(retry)
-                    return
-                }
-                for (i, term) in terms.enumerated() {
-                    let card = self.makeTapCard(height: 46, onTap: { [weak self] in self?.performSearch(term) }) { st in
-                        let rank = mkLabel("\(i + 1)", size: 16, weight: .bold, color: i < 3 ? .accent : .sub)
-                        rank.widthAnchor.constraint(equalToConstant: 22).isActive = true
-                        st.addArrangedSubview(rank)
-                        let n = mkLabel(term, size: 15, color: .ink)
-                        n.setContentHuggingPriority(.defaultLow, for: .horizontal)
-                        st.addArrangedSubview(n)
+                UIView.transition(with: box, duration: 0.3, options: [.transitionCrossDissolve, .allowUserInteraction], animations: {
+                    for v in box.arrangedSubviews {
+                        box.removeArrangedSubview(v)
+                        v.removeFromSuperview()
                     }
-                    box.addArrangedSubview(card)
-                }
+                    if terms.isEmpty {
+                        let retry = ClosureButton(type: .custom)
+                        retry.setTitle("热搜加载失败，点此重试", for: .normal)
+                        retry.setTitleColor(.accent, for: .normal)
+                        retry.titleLabel?.font = .systemFont(ofSize: 14)
+                        retry.contentHorizontalAlignment = .left
+                        retry.contentEdgeInsets = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
+                        retry.backgroundColor = UIColor(hex: 0xFFFFFF, alpha: 0.96)
+                        retry.layer.cornerRadius = 14
+                        retry.layer.cornerCurve = .continuous
+                        retry.layer.borderWidth = 1
+                        retry.layer.borderColor = UIColor(hex: 0x000000, alpha: 0.05).cgColor
+                        retry.heightAnchor.constraint(equalToConstant: 46).isActive = true
+                        retry.onTap = { [weak self] in self?.showSearchHome() }
+                        box.addArrangedSubview(retry)
+                        return
+                    }
+                    for (i, term) in terms.enumerated() {
+                        let card = self.makeTapCard(height: 46, onTap: { [weak self] in self?.performSearch(term) }) { st in
+                            let rankWrap = UIView()
+                            rankWrap.backgroundColor = i < 3 ? UIColor.accent.withAlphaComponent(0.12) : .soft
+                            rankWrap.layer.cornerRadius = 8
+                            rankWrap.layer.cornerCurve = .continuous
+                            rankWrap.translatesAutoresizingMaskIntoConstraints = false
+                            rankWrap.widthAnchor.constraint(equalToConstant: 24).isActive = true
+                            rankWrap.heightAnchor.constraint(equalToConstant: 24).isActive = true
+                            let rank = mkLabel("\(i + 1)", size: 13, weight: .bold, color: i < 3 ? .accent : .sub)
+                            rank.textAlignment = .center
+                            rank.translatesAutoresizingMaskIntoConstraints = false
+                            rankWrap.addSubview(rank)
+                            NSLayoutConstraint.activate([
+                                rank.centerXAnchor.constraint(equalTo: rankWrap.centerXAnchor),
+                                rank.centerYAnchor.constraint(equalTo: rankWrap.centerYAnchor),
+                            ])
+                            st.addArrangedSubview(rankWrap)
+                            let n = mkLabel(term, size: 15, color: .ink)
+                            n.setContentHuggingPriority(.defaultLow, for: .horizontal)
+                            st.addArrangedSubview(n)
+                        }
+                        box.addArrangedSubview(card)
+                    }
+                })
             }
         }
     }
@@ -895,6 +1097,27 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         return true
     }
 
+    func textFieldDidBeginEditing(_ textField: UITextField) {
+        guard textField === searchField else { return }
+        UIView.animate(withDuration: 0.24, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+            self.searchField.backgroundColor = .white
+            self.searchField.layer.borderColor = UIColor.accent.withAlphaComponent(0.55).cgColor
+            self.searchField.layer.shadowColor = UIColor.accent.cgColor
+            self.searchField.layer.shadowOpacity = 0.18
+            self.searchField.layer.shadowRadius = 10
+            self.searchField.layer.shadowOffset = CGSize(width: 0, height: 4)
+        }
+    }
+
+    func textFieldDidEndEditing(_ textField: UITextField) {
+        guard textField === searchField else { return }
+        UIView.animate(withDuration: 0.24, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+            self.searchField.backgroundColor = UIColor(hex: 0xFFFFFF, alpha: 0.94)
+            self.searchField.layer.borderColor = UIColor.hair.cgColor
+            self.searchField.layer.shadowOpacity = 0
+        }
+    }
+
     // MARK: mine
 
     private func showMineRoot() {
@@ -908,19 +1131,23 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         let locals = store.scanLocalSongs()
         DownloadManager.shared.repairLocalArt()
 
-        let e1 = EntryRowView(title: "我的收藏", sub: "\(favs.count) 首 · 网易云+波点合并")
+        let e1 = EntryRowView(title: "我的收藏", sub: "\(favs.count) 首 · 网易云+波点合并",
+                              symbol: "heart.fill", tint: .accent)
         e1.onTap = { [weak self] in self?.openFavorites() }
         contentStack.addArrangedSubview(cardWrap(e1, height: 74))
 
-        let e2 = EntryRowView(title: "最近播放", sub: "\(hist.count) 首")
+        let e2 = EntryRowView(title: "最近播放", sub: "\(hist.count) 首",
+                              symbol: "clock.fill", tint: .indigo)
         e2.onTap = { [weak self] in self?.openRecent() }
         contentStack.addArrangedSubview(cardWrap(e2, height: 74))
 
-        let e3 = EntryRowView(title: "本地歌曲", sub: "\(locals.count) 首已下载")
+        let e3 = EntryRowView(title: "本地歌曲", sub: "\(locals.count) 首已下载",
+                              symbol: "arrow.down.circle.fill", tint: .green)
         e3.onTap = { [weak self] in self?.openLocal() }
         contentStack.addArrangedSubview(cardWrap(e3, height: 74))
 
-        let e4 = EntryRowView(title: "设置", sub: "播放模式：\(PlayMode.name(store.state.settings.mode))")
+        let e4 = EntryRowView(title: "设置", sub: "播放模式：\(PlayMode.name(store.state.settings.mode))",
+                              symbol: "gearshape.fill", tint: .sub)
         e4.onTap = { [weak self] in
             self?.navigationController?.pushViewController(SettingsViewController(), animated: true)
         }
@@ -945,6 +1172,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             loadCloudPlaylists(hint: hint, hintWrap: hintWrap)
         }
         if store.bodianLoggedIn { syncBodianFavs() }
+        animateContentIn()
     }
 
     private func loadCloudPlaylists(hint: UILabel, hintWrap: UIView) {
@@ -969,9 +1197,17 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
                         return
                     }
                     hint.text = ""
-                    for pl in visible {
+                    for (i, pl) in visible.enumerated() {
                         let card = self.makePlaylistRow(pl)
+                        card.alpha = 0
+                        card.transform = CGAffineTransform(translationX: 0, y: 14)
                         self.contentStack.addArrangedSubview(card)
+                        UIView.animate(withDuration: 0.42, delay: min(Double(i), 8) * 0.04,
+                                       usingSpringWithDamping: 0.86, initialSpringVelocity: 0.4,
+                                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+                            card.alpha = 1
+                            card.transform = .identity
+                        }
                     }
                 }
             } catch {
@@ -1153,15 +1389,22 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             f.placeholder = "在歌单里搜索歌曲"
             f.font = .systemFont(ofSize: 14)
             f.textColor = .ink
-            f.backgroundColor = UIColor(hex: 0xFFFFFF, alpha: 0.94)
-            f.layer.cornerRadius = 12
+            f.backgroundColor = UIColor(hex: 0xFFFFFF, alpha: 0.96)
+            f.layer.cornerRadius = 14
+            f.layer.cornerCurve = .continuous
             f.layer.borderWidth = 1
             f.layer.borderColor = UIColor.hair.cgColor
             f.autocorrectionType = .no
             f.autocapitalizationType = .none
             f.clearButtonMode = .whileEditing
             f.returnKeyType = .search
-            f.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 14, height: 1))
+            let lead = UIView(frame: CGRect(x: 0, y: 0, width: 36, height: 44))
+            let icon = UIImageView(image: symbolImage("magnifyingglass", pointSize: 14, weight: .semibold))
+            icon.tintColor = .sub
+            icon.contentMode = .center
+            icon.frame = CGRect(x: 12, y: 12, width: 18, height: 20)
+            lead.addSubview(icon)
+            f.leftView = lead
             f.leftViewMode = .always
             f.addAction(UIAction { [weak f] _ in
                 let q = (f?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1180,6 +1423,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
         contentStack.addArrangedSubview(rowsStack)
         fillRows(list)
+        animateContentIn()
     }
 
     private func makeSongCard(_ song: Song, queue: [Song], index: Int, options: SongRowView.Options, favMenu: Bool) -> UIView {

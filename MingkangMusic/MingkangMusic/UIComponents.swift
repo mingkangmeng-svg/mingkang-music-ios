@@ -53,6 +53,11 @@ final class SectionLabel: UIView {
         super.init(frame: .zero)
         dot.backgroundColor = .accent
         dot.layer.cornerRadius = 3
+        dot.layer.cornerCurve = .continuous
+        dot.layer.shadowColor = UIColor.accent.cgColor
+        dot.layer.shadowOpacity = 0.35
+        dot.layer.shadowRadius = 4
+        dot.layer.shadowOffset = .zero
         addSubview(dot)
         label.text = text
         label.font = .systemFont(ofSize: 13, weight: .bold)
@@ -70,6 +75,157 @@ final class SectionLabel: UIView {
     }
 }
 
+// MARK: - pressable card / state views
+
+/// 可点击卡片：按下轻微缩小并变淡，松手弹簧回弹。
+final class TapCardControl: UIControl {
+    override var isHighlighted: Bool {
+        didSet {
+            guard oldValue != isHighlighted else { return }
+            if isHighlighted {
+                UIView.animate(withDuration: 0.12, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+                    self.transform = CGAffineTransform(scaleX: 0.975, y: 0.975)
+                    self.alpha = 0.88
+                }
+            } else {
+                UIView.animate(withDuration: 0.36, delay: 0, usingSpringWithDamping: 0.68,
+                               initialSpringVelocity: 0.5, options: [.allowUserInteraction, .beginFromCurrentState]) {
+                    self.transform = .identity
+                    self.alpha = 1
+                }
+            }
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if layer.shadowOpacity > 0 {
+            layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
+        }
+    }
+}
+
+/// 「加载中」占位：旋转指示器 + 文案。
+final class LoadingStateView: UIView {
+    init(text: String) {
+        super.init(frame: .zero)
+        let spin = UIActivityIndicatorView(style: .medium)
+        spin.color = .accent
+        spin.startAnimating()
+        let l = mkLabel(text, size: 14, color: .sub, lines: 0)
+        l.textAlignment = .center
+        let st = UIStackView(arrangedSubviews: [spin, l])
+        st.axis = .vertical
+        st.alignment = .center
+        st.spacing = 12
+        st.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(st)
+        NSLayoutConstraint.activate([
+            st.centerXAnchor.constraint(equalTo: centerXAnchor),
+            st.topAnchor.constraint(equalTo: topAnchor, constant: 44),
+            st.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -44),
+            st.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
+            st.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16),
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:)") }
+}
+
+/// 空状态 / 提示占位：圆形图标底 + 居中说明。
+final class EmptyStateView: UIView {
+    init(symbol: String = "music.note.list", text: String) {
+        super.init(frame: .zero)
+        let iconWrap = UIView()
+        iconWrap.backgroundColor = .soft
+        iconWrap.layer.cornerRadius = 28
+        iconWrap.layer.cornerCurve = .continuous
+        iconWrap.translatesAutoresizingMaskIntoConstraints = false
+        let icon = UIImageView(image: symbolImage(symbol, pointSize: 22, weight: .semibold))
+        icon.tintColor = UIColor(hex: 0xB4B4BC)
+        icon.contentMode = .center
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        iconWrap.addSubview(icon)
+        NSLayoutConstraint.activate([
+            iconWrap.widthAnchor.constraint(equalToConstant: 56),
+            iconWrap.heightAnchor.constraint(equalToConstant: 56),
+            icon.centerXAnchor.constraint(equalTo: iconWrap.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: iconWrap.centerYAnchor),
+        ])
+        let l = mkLabel(text, size: 14, color: .sub, lines: 0)
+        l.textAlignment = .center
+        let st = UIStackView(arrangedSubviews: [iconWrap, l])
+        st.axis = .vertical
+        st.alignment = .center
+        st.spacing = 14
+        st.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(st)
+        NSLayoutConstraint.activate([
+            st.centerXAnchor.constraint(equalTo: centerXAnchor),
+            st.topAnchor.constraint(equalTo: topAnchor, constant: 40),
+            st.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -40),
+            st.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 20),
+            st.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -20),
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:)") }
+}
+
+/// 歌曲封面右下角的小跳动条：当前歌曲正在播放时显示。
+final class PlayingBarsView: UIView {
+    private var bars: [CALayer] = []
+    private var running = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = UIColor(hex: 0x000000, alpha: 0.58)
+        layer.cornerRadius = 9
+        layer.cornerCurve = .continuous
+        isUserInteractionEnabled = false
+        for _ in 0..<3 {
+            let l = CALayer()
+            l.backgroundColor = UIColor.white.cgColor
+            l.cornerRadius = 1.25
+            layer.addSublayer(l)
+            bars.append(l)
+        }
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width, h = bounds.height
+        let bw: CGFloat = 2.5, gap: CGFloat = 2
+        let total = bw * 3 + gap * 2
+        let x0 = (w - total) / 2
+        for (i, b) in bars.enumerated() {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            b.frame = CGRect(x: x0 + CGFloat(i) * (bw + gap), y: h * 0.26, width: bw, height: h * 0.48)
+            CATransaction.commit()
+        }
+    }
+
+    func setAnimating(_ on: Bool) {
+        guard on != running else { return }
+        running = on
+        if on {
+            for (i, b) in bars.enumerated() {
+                let a = CABasicAnimation(keyPath: "transform.scale.y")
+                a.fromValue = 0.35
+                a.toValue = 1.0
+                a.duration = 0.42 + Double(i) * 0.13
+                a.beginTime = CACurrentMediaTime() + Double(i) * 0.08
+                a.autoreverses = true
+                a.repeatCount = .infinity
+                a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                b.add(a, forKey: "eq")
+            }
+        } else {
+            bars.forEach { $0.removeAllAnimations() }
+        }
+    }
+}
+
 // MARK: - song row
 
 final class SongRowView: UIView, UIGestureRecognizerDelegate {
@@ -80,7 +236,7 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
         var showChevron: Bool = false
         var regularName: Bool = false
     }
-    enum DownloadState { case normal, busy, done }
+    enum DownloadState: Equatable { case normal, busy, done }
 
     let song: Song
     let options: Options
@@ -89,11 +245,14 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
     var onFav: (() -> Void)?
     var onMore: (() -> Void)?
 
+    private let highlight = UIView()
     private let cover = UIImageView()
+    private let playingBars = PlayingBarsView()
     private let nameLabel = UILabel()
     private let subLabel = UILabel()
     private let vipLabel = InsetLabel()
     private let dlButton = UIButton(type: .custom)
+    private let dlSpinner = UIActivityIndicatorView(style: .medium)
     private let favButton = UIButton(type: .custom)
     private let moreButton = UIButton(type: .custom)
     private let chevLabel = UILabel()
@@ -105,12 +264,21 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
         super.init(frame: .zero)
         backgroundColor = .clear
 
+        highlight.backgroundColor = UIColor(hex: 0x000000, alpha: 0.045)
+        highlight.alpha = 0
+        highlight.isUserInteractionEnabled = false
+        addSubview(highlight)
+
         cover.contentMode = .scaleAspectFill
         cover.clipsToBounds = true
-        cover.layer.cornerRadius = 8
+        cover.layer.cornerRadius = 10
+        cover.layer.cornerCurve = .continuous
         cover.backgroundColor = .line
         cover.isUserInteractionEnabled = false
         addSubview(cover)
+
+        playingBars.isHidden = true
+        addSubview(playingBars)
 
         nameLabel.text = song.name
         nameLabel.font = .systemFont(ofSize: 16, weight: options.regularName ? .regular : .bold)
@@ -139,8 +307,16 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
 
         if options.showDownload {
             dlButton.backgroundColor = .soft
-            dlButton.layer.cornerRadius = 14
-            dlButton.addAction(UIAction { [weak self] _ in self?.onDownload?() }, for: .touchUpInside)
+            dlButton.layer.cornerRadius = 15
+            dlButton.layer.cornerCurve = .continuous
+            dlButton.addAction(UIAction { [weak self] _ in
+                Haptic.light()
+                self?.onDownload?()
+            }, for: .touchUpInside)
+            dlSpinner.color = .sub
+            dlSpinner.transform = CGAffineTransform(scaleX: 0.55, y: 0.55)
+            dlSpinner.hidesWhenStopped = true
+            dlButton.addSubview(dlSpinner)
             addSubview(dlButton)
         }
         if options.showFav {
@@ -174,8 +350,14 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
 
         setDownloadState(Store.shared.isDownloaded(song) ? .done : .normal)
         Services.loadCover(for: song, into: cover, size: 120)
+        NotificationCenter.default.addObserver(self, selector: #selector(playerStateChanged), name: .playerState, object: nil)
+        refreshPlayingState()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:)") }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
 
     override var intrinsicContentSize: CGSize {
         CGSize(width: UIView.noIntrinsicMetric, height: 76)
@@ -185,7 +367,9 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
         super.layoutSubviews()
         let w = bounds.width
         let h = bounds.height
+        highlight.frame = bounds
         cover.frame = CGRect(x: 10, y: (h - 56) / 2, width: 56, height: 56)
+        playingBars.frame = CGRect(x: cover.frame.maxX - 21, y: cover.frame.maxY - 21, width: 17, height: 17)
 
         var rx = w - 10
         if options.showChevron {
@@ -202,6 +386,7 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
         }
         if options.showDownload {
             dlButton.frame = CGRect(x: rx - 38, y: (h - 34) / 2, width: 34, height: 34)
+            dlSpinner.center = CGPoint(x: dlButton.bounds.midX, y: dlButton.bounds.midY)
             rx -= 38
         }
         let colX: CGFloat = 78
@@ -220,9 +405,39 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
         subLabel.frame = CGRect(x: colX, y: 36, width: colW, height: 16)
     }
 
-    @objc private func handleTap() { onTap?() }
+    @objc private func handleTap() {
+        // 封面轻弹一下，给点击一点回应
+        let a = CAKeyframeAnimation(keyPath: "transform.scale")
+        a.values = [1, 0.9, 1.03, 1]
+        a.keyTimes = [0, 0.25, 0.65, 1]
+        a.duration = 0.34
+        a.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        cover.layer.add(a, forKey: "tap")
+        onTap?()
+    }
     @objc private func handleSwipe() {
         if options.showDownload && downloadState == .normal { onDownload?() }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        UIView.animate(withDuration: 0.12, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+            self.highlight.alpha = 1
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        UIView.animate(withDuration: 0.28, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+            self.highlight.alpha = 0
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+            self.highlight.alpha = 0
+        }
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -235,22 +450,55 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
         return true
     }
 
+    @objc private func playerStateChanged() {
+        refreshPlayingState()
+    }
+
+    private func refreshPlayingState() {
+        guard let cur = Player.shared.currentSong else {
+            playingBars.isHidden = true
+            playingBars.setAnimating(false)
+            return
+        }
+        let isCurrent = cur.key == song.key
+        playingBars.isHidden = !isCurrent
+        playingBars.setAnimating(isCurrent && Player.shared.isActive)
+    }
+
     func setDownloadState(_ state: DownloadState) {
+        let changed = state != downloadState
         downloadState = state
-        switch state {
-        case .normal:
-            dlButton.setImage(symbolImage("arrow.down", pointSize: 13, weight: .bold), for: .normal)
-            dlButton.setTitle(nil, for: .normal)
-            dlButton.tintColor = .sub
-        case .busy:
-            dlButton.setImage(nil, for: .normal)
-            dlButton.setTitle("…", for: .normal)
-            dlButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .bold)
-            dlButton.setTitleColor(.sub, for: .normal)
-        case .done:
-            dlButton.setImage(symbolImage("checkmark", pointSize: 13, weight: .bold), for: .normal)
-            dlButton.setTitle(nil, for: .normal)
-            dlButton.tintColor = .green
+        let apply = {
+            switch state {
+            case .normal:
+                self.dlSpinner.stopAnimating()
+                self.dlButton.setImage(symbolImage("arrow.down", pointSize: 13, weight: .bold), for: .normal)
+                self.dlButton.setTitle(nil, for: .normal)
+                self.dlButton.tintColor = .sub
+            case .busy:
+                self.dlButton.setImage(nil, for: .normal)
+                self.dlButton.setTitle(nil, for: .normal)
+                self.dlButton.tintColor = .sub
+                self.dlSpinner.startAnimating()
+            case .done:
+                self.dlSpinner.stopAnimating()
+                self.dlButton.setImage(symbolImage("checkmark", pointSize: 13, weight: .bold), for: .normal)
+                self.dlButton.setTitle(nil, for: .normal)
+                self.dlButton.tintColor = .green
+            }
+        }
+        if changed && window != nil {
+            UIView.transition(with: dlButton, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction],
+                              animations: apply)
+            if state == .done {
+                let a = CAKeyframeAnimation(keyPath: "transform.scale")
+                a.values = [1, 1.32, 0.92, 1.06, 1]
+                a.keyTimes = [0, 0.25, 0.5, 0.75, 1]
+                a.duration = 0.42
+                dlButton.layer.add(a, forKey: "pop")
+            }
+        } else {
+            apply()
         }
     }
 
@@ -258,6 +506,11 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
         let on = Store.shared.isFav(song)
         favButton.setTitle(on ? "♥" : "♡", for: .normal)
         favButton.setTitleColor(on ? .accent : .faint, for: .normal)
+        let a = CAKeyframeAnimation(keyPath: "transform.scale")
+        a.values = on ? [1, 1.38, 0.88, 1.1, 1] : [1, 0.82, 1.06, 1]
+        a.keyTimes = on ? [0, 0.25, 0.5, 0.75, 1] : [0, 0.4, 0.75, 1]
+        a.duration = 0.42
+        favButton.layer.add(a, forKey: "pop")
     }
 
     func refreshDownload() {
@@ -269,13 +522,30 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
 
 final class EntryRowView: UIView {
     var onTap: (() -> Void)?
+    private let highlight = UIView()
+    private let iconBox = UIView()
+    private let iconView = UIImageView()
     private let titleLabel = UILabel()
     private let subLabel = UILabel()
-    private let chev = UILabel()
+    private let chev = UIImageView()
 
-    init(title: String, sub: String) {
+    init(title: String, sub: String, symbol: String = "music.note", tint: UIColor = .accent) {
         super.init(frame: .zero)
         backgroundColor = .clear
+        highlight.backgroundColor = UIColor(hex: 0x000000, alpha: 0.045)
+        highlight.alpha = 0
+        highlight.isUserInteractionEnabled = false
+        addSubview(highlight)
+
+        iconBox.backgroundColor = tint.withAlphaComponent(0.12)
+        iconBox.layer.cornerRadius = 13
+        iconBox.layer.cornerCurve = .continuous
+        addSubview(iconBox)
+        iconView.image = symbolImage(symbol, pointSize: 18, weight: .semibold)
+        iconView.tintColor = tint
+        iconView.contentMode = .center
+        iconBox.addSubview(iconView)
+
         titleLabel.text = title
         titleLabel.font = .systemFont(ofSize: 17, weight: .bold)
         titleLabel.textColor = .inkStrong
@@ -284,10 +554,9 @@ final class EntryRowView: UIView {
         subLabel.font = .systemFont(ofSize: 12)
         subLabel.textColor = .sub
         addSubview(subLabel)
-        chev.text = "›"
-        chev.font = .systemFont(ofSize: 24)
-        chev.textColor = .faint
-        chev.textAlignment = .center
+        chev.image = symbolImage("chevron.right", pointSize: 14, weight: .semibold)
+        chev.tintColor = .faint
+        chev.contentMode = .center
         addSubview(chev)
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
         addGestureRecognizer(tap)
@@ -297,11 +566,33 @@ final class EntryRowView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let w = bounds.width, h = bounds.height
-        titleLabel.frame = CGRect(x: 16, y: 14, width: w - 48, height: 22)
-        subLabel.frame = CGRect(x: 16, y: 37, width: w - 48, height: 16)
-        chev.frame = CGRect(x: w - 36, y: 0, width: 24, height: h)
+        highlight.frame = bounds
+        iconBox.frame = CGRect(x: 14, y: (h - 46) / 2, width: 46, height: 46)
+        iconView.frame = iconBox.bounds
+        titleLabel.frame = CGRect(x: 72, y: 14, width: w - 72 - 40, height: 22)
+        subLabel.frame = CGRect(x: 72, y: 37, width: w - 72 - 40, height: 16)
+        chev.frame = CGRect(x: w - 38, y: 0, width: 24, height: h)
     }
     @objc private func tapped() { onTap?() }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        UIView.animate(withDuration: 0.12, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+            self.highlight.alpha = 1
+        }
+    }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        UIView.animate(withDuration: 0.28, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+            self.highlight.alpha = 0
+        }
+    }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+            self.highlight.alpha = 0
+        }
+    }
 }
 
 // MARK: - settings row
@@ -430,6 +721,25 @@ final class SettingRowView: UIView {
         }
     }
     @objc private func tapped() { onTap?() }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        UIView.animate(withDuration: 0.12, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+            self.backgroundColor = UIColor(hex: 0x000000, alpha: 0.04)
+        }
+    }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        UIView.animate(withDuration: 0.26, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+            self.backgroundColor = .clear
+        }
+    }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+            self.backgroundColor = .clear
+        }
+    }
 }
 
 // MARK: - mini player
@@ -446,6 +756,11 @@ final class MiniPlayerView: UIView {
     private let nextButton = UIButton(type: .custom)
     private let tapArea = TapView()
     private let glass = GlassBackground(interactive: false)
+    private let progressTrack = UIView()
+    private let progressFill = UIView()
+    private let fillGradient = CAGradientLayer()
+    private var progressRatio: CGFloat = 0
+    private var progressTimer: Timer?
     private var lastPlaying: Bool?
     private var lastKey = ""
 
@@ -457,7 +772,7 @@ final class MiniPlayerView: UIView {
         layer.cornerCurve = .continuous
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowOpacity = LiquidGlass.available ? 0.14 : 0.10
-        layer.shadowRadius = 14
+        layer.shadowRadius = 16
         layer.shadowOffset = CGSize(width: 0, height: 8)
         layer.masksToBounds = false
         glass.layer.cornerRadius = 24
@@ -469,7 +784,7 @@ final class MiniPlayerView: UIView {
 
         cover.contentMode = .scaleAspectFill
         cover.clipsToBounds = true
-        cover.layer.cornerRadius = 12
+        cover.layer.cornerRadius = 13
         cover.layer.cornerCurve = .continuous
         cover.backgroundColor = .line
         cover.isUserInteractionEnabled = false
@@ -490,19 +805,43 @@ final class MiniPlayerView: UIView {
         addSubview(artistLabel)
 
         playButton.tintColor = .inkStrong
-        playButton.addAction(UIAction { [weak self] _ in self?.onPlay?() }, for: .touchUpInside)
+        playButton.addAction(UIAction { [weak self] _ in
+            Haptic.light()
+            self?.onPlay?()
+        }, for: .touchUpInside)
         addSubview(playButton)
 
         nextButton.tintColor = .inkStrong
         nextButton.setImage(symbolImage("forward.end.fill", pointSize: 22, weight: .bold), for: .normal)
-        nextButton.addAction(UIAction { [weak self] _ in self?.onNext?() }, for: .touchUpInside)
+        nextButton.addAction(UIAction { [weak self] _ in
+            Haptic.light()
+            self?.onNext?()
+        }, for: .touchUpInside)
         addSubview(nextButton)
         playButton.addSpringPress(scale: 0.86)
         nextButton.addSpringPress(scale: 0.86)
 
+        // 底部细进度条：播放时持续刷新
+        progressTrack.backgroundColor = UIColor(hex: 0x000000, alpha: 0.08)
+        progressTrack.layer.cornerRadius = 1.25
+        progressTrack.isUserInteractionEnabled = false
+        addSubview(progressTrack)
+        fillGradient.colors = [UIColor.accentSoft.cgColor, UIColor.accent.cgColor]
+        fillGradient.startPoint = CGPoint(x: 0, y: 0.5)
+        fillGradient.endPoint = CGPoint(x: 1, y: 0.5)
+        progressFill.layer.addSublayer(fillGradient)
+        progressFill.layer.cornerRadius = 1.25
+        progressFill.layer.masksToBounds = true
+        progressFill.isUserInteractionEnabled = false
+        progressTrack.addSubview(progressFill)
+
         refresh()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:)") }
+
+    deinit {
+        progressTimer?.invalidate()
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -519,37 +858,107 @@ final class MiniPlayerView: UIView {
         titleLabel.frame = CGRect(x: textX, y: 11, width: textW, height: 20)
         artistLabel.frame = CGRect(x: textX, y: 32, width: textW, height: 16)
         tapArea.frame = CGRect(x: 0, y: 0, width: playButton.frame.minX, height: h)
+        progressTrack.frame = CGRect(x: 18, y: h - 6.5, width: max(0, w - 36), height: 2.5)
+        layoutProgress()
+    }
+
+    private func layoutProgress() {
+        let maxW = progressTrack.bounds.width
+        let hgt = progressTrack.bounds.height
+        progressFill.frame = CGRect(x: 0, y: 0, width: max(0, maxW * progressRatio), height: hgt)
+        fillGradient.frame = progressFill.bounds
+        progressFill.isHidden = progressRatio <= 0.001
+    }
+
+    private func setProgress(_ ratio: CGFloat) {
+        progressRatio = max(0, min(1, ratio))
+        layoutProgress()
+    }
+
+    private func startProgressTimer() {
+        guard progressTimer == nil else { return }
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            self?.updateProgress()
+        }
+        RunLoop.main.add(t, forMode: .common)
+        progressTimer = t
+    }
+
+    private func stopProgressTimer() {
+        progressTimer?.invalidate()
+        progressTimer = nil
+    }
+
+    private func updateProgress() {
+        let p = Player.shared
+        let d = p.duration
+        setProgress(d > 0 ? CGFloat(p.currentTime / d) : 0)
+    }
+
+    private func setCoverBreathing(_ on: Bool) {
+        if on {
+            guard cover.layer.animation(forKey: "breath") == nil else { return }
+            let a = CABasicAnimation(keyPath: "transform.scale")
+            a.fromValue = 1.0
+            a.toValue = 1.045
+            a.duration = 2.4
+            a.autoreverses = true
+            a.repeatCount = .infinity
+            a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            cover.layer.add(a, forKey: "breath")
+        } else {
+            cover.layer.removeAnimation(forKey: "breath")
+        }
     }
 
     func refresh() {
         guard let song = Player.shared.currentSong else {
+            lastKey = ""
+            lastPlaying = nil
             titleLabel.text = "未播放"
             artistLabel.text = "点一首歌开始听"
             cover.image = nil
             playButton.setImage(symbolImage("play.circle.fill", pointSize: 36, weight: .bold), for: .normal)
+            setProgress(0)
+            stopProgressTimer()
+            setCoverBreathing(false)
             return
         }
-        // 换歌时标题轻微淡入，不生硬跳变
+        let playing = Player.shared.isActive
+        // 换歌时标题 / 歌手 / 封面各自淡入，不生硬跳变
         if lastKey != song.key {
+            let animate = !lastKey.isEmpty
             lastKey = song.key
-            if lastPlaying != nil {
-                UIView.transition(with: self, duration: 0.25, options: [.transitionCrossDissolve, .allowUserInteraction],
-                                  animations: { self.titleLabel.text = song.name })
+            let artist = song.artist.isEmpty ? "未知歌手" : song.artist
+            if animate {
+                UIView.transition(with: titleLabel, duration: 0.28, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                    self.titleLabel.text = song.name
+                }
+                UIView.transition(with: artistLabel, duration: 0.28, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                    self.artistLabel.text = artist
+                }
+                Services.loadCover(for: song, into: cover, size: 120)
+            } else {
+                titleLabel.text = song.name
+                artistLabel.text = artist
+                Services.loadCover(for: song, into: cover, size: 120)
             }
         }
-        if titleLabel.text != song.name { titleLabel.text = song.name }
-        let artist = song.artist.isEmpty ? "未知歌手" : song.artist
-        if artistLabel.text != artist { artistLabel.text = artist }
-        Services.loadCover(for: song, into: cover, size: 120)
-        let playing = Player.shared.isActive
         let img = symbolImage(playing ? "pause.circle.fill" : "play.circle.fill", pointSize: 36, weight: .bold)
         if let last = lastPlaying, last != playing {
             UIView.transition(with: playButton, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction],
                               animations: { self.playButton.setImage(img, for: .normal) })
-        } else {
+        } else if lastPlaying != playing {
             playButton.setImage(img, for: .normal)
         }
         lastPlaying = playing
+        if playing {
+            startProgressTimer()
+        } else {
+            stopProgressTimer()
+            updateProgress()
+        }
+        setCoverBreathing(playing)
     }
 }
 
@@ -559,6 +968,7 @@ final class MiniPlayerView: UIView {
 final class TabItemButton: UIButton {
     private let iconView = UIImageView()
     private let textLabel = UILabel()
+    private var wasOn = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -584,7 +994,21 @@ final class TabItemButton: UIButton {
         iconView.tintColor = tint
         let cfg = UIImage.SymbolConfiguration(pointSize: on ? 20 : 19, weight: on ? .semibold : .medium)
         iconView.image = UIImage(systemName: symbol, withConfiguration: cfg)
+        if on && !wasOn {
+            bounceIcon()
+        }
+        wasOn = on
         setNeedsLayout()
+    }
+
+    private func bounceIcon() {
+        iconView.layer.removeAnimation(forKey: "bounce")
+        let a = CAKeyframeAnimation(keyPath: "transform.scale")
+        a.values = [1, 1.24, 0.9, 1.08, 1]
+        a.keyTimes = [0, 0.25, 0.5, 0.75, 1]
+        a.duration = 0.46
+        a.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        iconView.layer.add(a, forKey: "bounce")
     }
 
     private func pressDown() {
@@ -658,6 +1082,11 @@ final class TabBarView: UIView, UIGestureRecognizerDelegate {
         // 选中镜片：iOS 26+ 是一块带主色 tint 的玻璃，低版本是主色半透明胶囊
         indicator.isUserInteractionEnabled = false
         indicator.layer.cornerCurve = .continuous
+        indicator.layer.shadowColor = UIColor.accent.cgColor
+        indicator.layer.shadowOpacity = 0.2
+        indicator.layer.shadowRadius = 10
+        indicator.layer.shadowOffset = CGSize(width: 0, height: 4)
+        indicator.layer.masksToBounds = false
         if LiquidGlass.available,
            let lens = LiquidGlass.effect(interactive: false, tint: UIColor.accent.withAlphaComponent(0.16)) {
             let lv = UIVisualEffectView(effect: lens)

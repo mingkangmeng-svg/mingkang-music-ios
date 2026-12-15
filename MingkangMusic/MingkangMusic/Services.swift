@@ -312,23 +312,31 @@ enum Services {
     }
 
     /// Local cover first, then the network (resolving missing artwork through the twin / detail API).
-    static func loadCover(for song: Song, into view: UIImageView, size: Int = 300) {
+    static func loadCover(for song: Song, into view: UIImageView, size: Int = 300,
+                          completion: ((Bool) -> Void)? = nil) {
         if let path = Store.shared.localArtPath(for: song) {
             ImageLoader.shared.loadFile(path, into: view) { ok in
-                guard !ok else { return }
+                if ok {
+                    completion?(true)
+                    return
+                }
                 // 本地封面文件损坏：退回网络封面
-                loadNetworkCover(for: song, into: view, size: size)
+                loadNetworkCover(for: song, into: view, size: size, completion: completion)
             }
             return
         }
-        loadNetworkCover(for: song, into: view, size: size)
+        loadNetworkCover(for: song, into: view, size: size, completion: completion)
     }
 
-    private static func loadNetworkCover(for song: Song, into view: UIImageView, size: Int) {
+    private static func loadNetworkCover(for song: Song, into view: UIImageView, size: Int,
+                                         completion: ((Bool) -> Void)? = nil) {
         let url = coverURLString(for: song, size: size)
         if !url.isEmpty {
             ImageLoader.shared.load(url, into: view) { ok in
-                guard !ok else { return }
+                if ok {
+                    completion?(true)
+                    return
+                }
                 // 封面地址失效（403/404 或图片损坏）：重新解析一次地址再试
                 let resolveKey = "resolve:" + song.key + ":\(size)"
                 view.loadKey = resolveKey
@@ -340,9 +348,10 @@ enum Services {
                         guard view.loadKey == resolveKey else { return }
                         guard !alt.isEmpty, alt != url else {
                             view.image = nil
+                            completion?(false)
                             return
                         }
-                        ImageLoader.shared.load(alt, into: view)
+                        ImageLoader.shared.load(alt, into: view) { ok in completion?(ok) }
                     }
                 }
             }
@@ -351,6 +360,7 @@ enum Services {
         if song.source == 2 {
             view.loadKey = "none:" + song.key
             view.image = nil
+            completion?(false)
             return
         }
         let key = "resolve:" + song.key + ":\(size)"
@@ -364,8 +374,9 @@ enum Services {
                 let norm = normalizeCoverURL(resolved, size: size)
                 if norm.isEmpty {
                     view.image = nil
+                    completion?(false)
                 } else {
-                    ImageLoader.shared.load(norm, into: view)
+                    ImageLoader.shared.load(norm, into: view) { ok in completion?(ok) }
                 }
             }
         }

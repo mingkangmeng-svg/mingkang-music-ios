@@ -8,25 +8,75 @@ func mkField(placeholder: String, secure: Bool = false, padLeft: CGFloat = 16) -
     f.font = .systemFont(ofSize: 16)
     f.textColor = .ink
     f.backgroundColor = .soft
-    f.layer.cornerRadius = 12
+    f.layer.cornerRadius = 14
+    f.layer.cornerCurve = .continuous
+    f.layer.borderWidth = 1.5
+    f.layer.borderColor = UIColor.clear.cgColor
     f.isSecureTextEntry = secure
     f.autocorrectionType = .no
     f.autocapitalizationType = .none
     f.leftView = UIView(frame: CGRect(x: 0, y: 0, width: padLeft, height: 1))
     f.leftViewMode = .always
+    // 聚焦时变白并描一圈主色边，输入状态更明确
+    f.addAction(UIAction { [weak f] _ in
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+            f?.backgroundColor = .white
+        }
+        f?.layer.borderColor = UIColor.accent.withAlphaComponent(0.5).cgColor
+    }, for: .editingDidBegin)
+    f.addAction(UIAction { [weak f] _ in
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+            f?.backgroundColor = .soft
+        }
+        f?.layer.borderColor = UIColor.clear.cgColor
+    }, for: .editingDidEnd)
     f.heightAnchor.constraint(equalToConstant: 50).isActive = true
     return f
 }
 
+/// 主色渐变按钮：按下弹簧回弹，带一点主色柔光。
+final class GradientButton: ClosureButton {
+    private let gradientLayer = CAGradientLayer()
+    private var gradientOn = false
+
+    func enableAccentGradient() {
+        gradientOn = true
+        gradientLayer.colors = [UIColor.accentSoft.cgColor, UIColor.accent.cgColor, UIColor.accentDeep.cgColor]
+        gradientLayer.startPoint = CGPoint(x: 0, y: 0)
+        gradientLayer.endPoint = CGPoint(x: 1, y: 1)
+        backgroundColor = .clear
+        layer.insertSublayer(gradientLayer, at: 0)
+        layer.shadowColor = UIColor.accent.cgColor
+        layer.shadowOpacity = 0.28
+        layer.shadowRadius = 14
+        layer.shadowOffset = CGSize(width: 0, height: 7)
+        layer.masksToBounds = false
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard gradientOn else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gradientLayer.frame = bounds
+        gradientLayer.cornerRadius = layer.cornerRadius
+        CATransaction.commit()
+    }
+}
+
 func mkFullButton(_ title: String, bg: UIColor = .accent, color: UIColor = .white,
-                  height: CGFloat = 50, radius: CGFloat = 14) -> ClosureButton {
-    let b = ClosureButton(type: .custom)
+                  height: CGFloat = 50, radius: CGFloat = 15) -> ClosureButton {
+    let b = GradientButton(type: .custom)
     b.setTitle(title, for: .normal)
     b.setTitleColor(color, for: .normal)
     b.titleLabel?.font = .systemFont(ofSize: 16, weight: .bold)
     b.backgroundColor = bg
     b.layer.cornerRadius = radius
+    b.layer.cornerCurve = .continuous
     b.heightAnchor.constraint(equalToConstant: height).isActive = true
+    if bg == .accent { b.enableAccentGradient() }
+    b.addSpringPress(scale: 0.96)
     return b
 }
 
@@ -52,16 +102,23 @@ func mkSpacer(_ h: CGFloat) -> UIView {
 class BasePageViewController: UIViewController {
     let scrollView = UIScrollView()
     let stack = UIStackView()
+    private let ambient = AmbientBackgroundView()
     private var widthConstraint: NSLayoutConstraint!
     private var topConstraint: NSLayoutConstraint!
+    private var hasAppeared = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .page
         navigationItem.hidesBackButton = true
 
+        ambient.frame = view.bounds
+        ambient.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(ambient)
+
         scrollView.alwaysBounceVertical = true
         scrollView.showsVerticalScrollIndicator = false
+        scrollView.backgroundColor = .clear
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(scrollView)
 
@@ -84,8 +141,32 @@ class BasePageViewController: UIViewController {
         widthConstraint.isActive = true
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if !hasAppeared {
+            hasAppeared = true
+            animateStackIn()
+        }
+    }
+
+    /// 页面首次出现时，标题与卡片依次淡入上浮。
+    func animateStackIn() {
+        let views = stack.arrangedSubviews
+        for (i, v) in views.enumerated() where i < 14 {
+            v.alpha = 0
+            v.transform = CGAffineTransform(translationX: 0, y: 16)
+            UIView.animate(withDuration: 0.46, delay: Double(i) * 0.035,
+                           usingSpringWithDamping: 0.88, initialSpringVelocity: 0.4,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) {
+                v.alpha = 1
+                v.transform = .identity
+            }
+        }
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        ambient.frame = view.bounds
         let landscape = view.bounds.width > view.bounds.height
         let safeTop = view.safeAreaInsets.top
         let safeBottom = view.safeAreaInsets.bottom
@@ -99,6 +180,7 @@ class BasePageViewController: UIViewController {
     func addHeader(_ title: String, _ sub: String) {
         let back = mkCircleButton(size: 40, bg: UIColor(hex: 0x000000, alpha: 0.08), tint: .ink,
                                   symbol: "chevron.left", pointSize: 16, weight: .semibold)
+        back.addSpringPress(scale: 0.9)
         back.addAction(UIAction { [weak self] _ in
             self?.navigationController?.popViewController(animated: true)
         }, for: .touchUpInside)
@@ -207,12 +289,6 @@ final class SettingsViewController: BasePageViewController {
                 self?.reload()
             }))
         stack.addArrangedSubview(dangerCard)
-
-        let gap = mkSpacer(14)
-        stack.addArrangedSubview(gap)
-        let note = mkLabel("明康音乐 iOS 版 1.0.11\n支持网易云与波点两个音源，下载时会把封面与歌词一起保存。",
-                           size: 12, color: .sub, lines: 0)
-        stack.addArrangedSubview(note)
     }
 }
 
@@ -308,14 +384,16 @@ final class LocalRowView: UIView {
         self.song = song
         super.init(frame: .zero)
         backgroundColor = .card
-        layer.cornerRadius = 16
+        layer.cornerRadius = 18
+        layer.cornerCurve = .continuous
         layer.borderWidth = 1
         layer.borderColor = UIColor.hair.cgColor
         layer.masksToBounds = true
 
         cover.contentMode = .scaleAspectFill
         cover.clipsToBounds = true
-        cover.layer.cornerRadius = 8
+        cover.layer.cornerRadius = 10
+        cover.layer.cornerCurve = .continuous
         cover.backgroundColor = .line
         addSubview(cover)
 
@@ -333,11 +411,13 @@ final class LocalRowView: UIView {
         addSubview(subLabel)
 
         delButton.setTitle("删除", for: .normal)
-        delButton.setTitleColor(.white, for: .normal)
-        delButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .bold)
-        delButton.backgroundColor = .accent
-        delButton.layer.cornerRadius = 12
+        delButton.setTitleColor(.accent, for: .normal)
+        delButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .bold)
+        delButton.backgroundColor = UIColor.accent.withAlphaComponent(0.12)
+        delButton.layer.cornerRadius = 14
+        delButton.layer.cornerCurve = .continuous
         delButton.addAction(UIAction { [weak self] _ in self?.onDelete?() }, for: .touchUpInside)
+        delButton.addSpringPress(scale: 0.9)
         addSubview(delButton)
 
         Services.loadCover(for: song, into: cover, size: 100)
@@ -374,10 +454,9 @@ final class LocalManageViewController: BasePageViewController {
         let total = store.totalLocalBytes(songs)
         addHeader("本地歌曲管理", "\(songs.count) 首 · 共 \(formatMB(total))")
         if songs.isEmpty {
-            let empty = mkLabel("还没有下载的歌曲\n去「我的收藏」右上角 ••• 下载全部", size: 14, color: .sub, lines: 0)
-            empty.textAlignment = .center
             stack.addArrangedSubview(mkSpacer(26))
-            stack.addArrangedSubview(empty)
+            stack.addArrangedSubview(EmptyStateView(symbol: "arrow.down.circle",
+                                                    text: "还没有下载的歌曲\n去「我的收藏」右上角 ••• 下载全部"))
             return
         }
         stack.addArrangedSubview(mkSpacer(2))
@@ -394,16 +473,23 @@ final class LocalManageViewController: BasePageViewController {
             stack.addArrangedSubview(row)
             stack.setCustomSpacing(8, after: row)
         }
+        stack.addArrangedSubview(mkSpacer(6))
         let clear = ClosureButton(type: .custom)
         clear.setTitle("删除全部本地歌曲", for: .normal)
         clear.setTitleColor(.accent, for: .normal)
         clear.titleLabel?.font = .systemFont(ofSize: 15, weight: .bold)
-        clear.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        clear.backgroundColor = .card
+        clear.layer.cornerRadius = 16
+        clear.layer.cornerCurve = .continuous
+        clear.layer.borderWidth = 1
+        clear.layer.borderColor = UIColor.hair.cgColor
+        clear.heightAnchor.constraint(equalToConstant: 50).isActive = true
         clear.addAction(UIAction { [weak self] _ in
             let n = DownloadManager.shared.deleteAll()
             Toast.show(n > 0 ? "已删除全部 \(n) 首本地歌曲" : "没有已下载的歌曲")
             self?.reload()
         }, for: .touchUpInside)
+        clear.addSpringPress(scale: 0.97)
         stack.addArrangedSubview(clear)
     }
 }

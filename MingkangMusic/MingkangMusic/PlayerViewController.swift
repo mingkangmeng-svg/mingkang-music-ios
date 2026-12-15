@@ -1,17 +1,28 @@
 import UIKit
+import CoreImage
 
 // MARK: - small custom views
 
 final class DotsView: UIView {
-    var page = 0 { didSet { setNeedsLayout() } }
+    var page = 0 {
+        didSet {
+            guard oldValue != page else { return }
+            setNeedsLayout()
+            UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.6,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) {
+                self.layoutIfNeeded()
+            }
+        }
+    }
     private let d0 = UIView()
     private let d1 = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         for d in [d0, d1] {
-            d.backgroundColor = UIColor.white.withAlphaComponent(0.45)
+            d.backgroundColor = UIColor.white.withAlphaComponent(0.32)
             d.layer.cornerRadius = 3
+            d.layer.cornerCurve = .continuous
             addSubview(d)
         }
         d0.backgroundColor = .white
@@ -22,56 +33,132 @@ final class DotsView: UIView {
         super.layoutSubviews()
         let h: CGFloat = 6
         let y = (bounds.height - h) / 2
-        let w0: CGFloat = page == 0 ? 18 : 6
-        let w1: CGFloat = page == 1 ? 18 : 6
+        let w0: CGFloat = page == 0 ? 20 : 6
+        let w1: CGFloat = page == 1 ? 20 : 6
         let total = w0 + 6 + w1
         let x0 = (bounds.width - total) / 2
         d0.frame = CGRect(x: x0, y: y, width: w0, height: h)
         d1.frame = CGRect(x: x0 + w0 + 6, y: y, width: w1, height: h)
-        d0.backgroundColor = page == 0 ? .white : UIColor.white.withAlphaComponent(0.45)
-        d1.backgroundColor = page == 1 ? .white : UIColor.white.withAlphaComponent(0.45)
+        d0.backgroundColor = page == 0 ? .white : UIColor.white.withAlphaComponent(0.32)
+        d1.backgroundColor = page == 1 ? .white : UIColor.white.withAlphaComponent(0.32)
     }
 }
 
+/// 进度条：支持点按跳转与按住拖动，拖动时轨道变粗并出现圆形滑块。
 final class SeekControl: UIView {
     var onSeek: ((Double) -> Void)?
+    var onScrubBegan: (() -> Void)?
+    var onScrub: ((Double) -> Void)?
     private let track = UIView()
     private let fill = UIView()
+    private let fillGradient = CAGradientLayer()
+    private let thumb = UIView()
     private var progress: Double = 0
+    private var dragging = false
+    private var expanded = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
-        track.backgroundColor = UIColor.white.withAlphaComponent(0.25)
-        track.layer.cornerRadius = 2
+        track.backgroundColor = UIColor.white.withAlphaComponent(0.22)
         track.isUserInteractionEnabled = false
         addSubview(track)
         fill.backgroundColor = .white
-        fill.layer.cornerRadius = 2
         fill.isUserInteractionEnabled = false
+        fill.layer.masksToBounds = true
+        fillGradient.colors = [UIColor.white.cgColor, UIColor(hex: 0xFFD6D8).cgColor]
+        fillGradient.startPoint = CGPoint(x: 0, y: 0.5)
+        fillGradient.endPoint = CGPoint(x: 1, y: 0.5)
+        fill.layer.addSublayer(fillGradient)
         addSubview(fill)
+        thumb.backgroundColor = .white
+        thumb.layer.shadowColor = UIColor.black.cgColor
+        thumb.layer.shadowOpacity = 0.28
+        thumb.layer.shadowRadius = 5
+        thumb.layer.shadowOffset = CGSize(width: 0, height: 2)
+        thumb.alpha = 0
+        thumb.transform = CGAffineTransform(scaleX: 0.4, y: 0.4)
+        thumb.isUserInteractionEnabled = false
+        addSubview(thumb)
+
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         addGestureRecognizer(tap)
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
+        pan.maximumNumberOfTouches = 1
+        addGestureRecognizer(pan)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:)") }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        track.frame = CGRect(x: 0, y: (bounds.height - 4) / 2, width: bounds.width, height: 4)
-        fill.frame = CGRect(x: 0, y: (bounds.height - 4) / 2, width: bounds.width * CGFloat(max(0, min(1, progress))), height: 4)
+        layoutFrames()
+    }
+
+    private func layoutFrames() {
+        let w = bounds.width, h = bounds.height
+        let th: CGFloat = expanded ? 9 : 4
+        let y = (h - th) / 2
+        track.frame = CGRect(x: 0, y: y, width: w, height: th)
+        track.layer.cornerRadius = th / 2
+        let fw = w * CGFloat(max(0, min(1, progress)))
+        fill.frame = CGRect(x: 0, y: y, width: fw, height: th)
+        fill.layer.cornerRadius = th / 2
+        fillGradient.frame = fill.bounds
+        let ts: CGFloat = expanded ? 18 : 12
+        thumb.bounds = CGRect(x: 0, y: 0, width: ts, height: ts)
+        thumb.center = CGPoint(x: fw, y: h / 2)
+        thumb.layer.cornerRadius = ts / 2
+    }
+
+    private func update(_ p: Double) {
+        progress = p
+        layoutFrames()
     }
 
     func setProgress(_ p: Double) {
-        progress = p
-        let w = bounds.width
-        let y = (bounds.height - 4) / 2
-        fill.frame = CGRect(x: 0, y: y, width: w * CGFloat(max(0, min(1, p))), height: 4)
+        if dragging { return }
+        update(p)
+    }
+
+    private func setExpanded(_ on: Bool) {
+        guard expanded != on else { return }
+        expanded = on
+        UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 0.78, initialSpringVelocity: 0.5,
+                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.thumb.alpha = on ? 1 : 0
+            self.thumb.transform = on ? .identity : CGAffineTransform(scaleX: 0.4, y: 0.4)
+            self.layoutFrames()
+        }
     }
 
     @objc private func tapped(_ g: UITapGestureRecognizer) {
         let x = g.location(in: self).x
         let p = Double(max(0, min(bounds.width, x)) / max(bounds.width, 1))
+        update(p)
         onSeek?(p)
+    }
+
+    @objc private func panned(_ g: UIPanGestureRecognizer) {
+        let x = g.location(in: self).x
+        let p = Double(max(0, min(bounds.width, x)) / max(bounds.width, 1))
+        switch g.state {
+        case .began:
+            dragging = true
+            onScrubBegan?()
+            update(p)
+            onScrub?(p)
+            setExpanded(true)
+        case .changed:
+            update(p)
+            onScrub?(p)
+        case .ended, .cancelled:
+            update(p)
+            setExpanded(false)
+            dragging = false
+            onSeek?(p)
+        default:
+            break
+        }
     }
 }
 
@@ -185,6 +272,7 @@ final class CoverPageView: UIView {
     let wrap = UIView()
     let imageView = UIImageView()
     private let placeholderIcon = UIImageView()
+    private let bgGradient = CAGradientLayer()
     var horizontalInset: CGFloat = 24 { didSet { setNeedsLayout() } }
 
     override init(frame: CGRect) {
@@ -198,6 +286,10 @@ final class CoverPageView: UIView {
         wrap.layer.shadowRadius = 22
         wrap.layer.shadowOffset = CGSize(width: 0, height: 18)
         addSubview(wrap)
+        bgGradient.colors = [UIColor(hex: 0x30303F).cgColor, UIColor(hex: 0x191922).cgColor]
+        bgGradient.startPoint = CGPoint(x: 0, y: 0)
+        bgGradient.endPoint = CGPoint(x: 1, y: 1)
+        wrap.layer.insertSublayer(bgGradient, at: 0)
 
         // 占位图标垫在封面下面：封面还没加载或没有封面时透出来
         placeholderIcon.image = symbolImage("music.note", pointSize: 64, weight: .regular)
@@ -210,6 +302,8 @@ final class CoverPageView: UIView {
         imageView.clipsToBounds = true
         imageView.backgroundColor = .clear
         imageView.layer.cornerCurve = .continuous
+        imageView.layer.borderWidth = 0.5
+        imageView.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
         wrap.addSubview(imageView)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:)") }
@@ -225,6 +319,8 @@ final class CoverPageView: UIView {
         wrap.center = CGPoint(x: w / 2, y: h / 2)
         let radius = side * 0.075
         wrap.layer.cornerRadius = radius
+        bgGradient.frame = wrap.bounds
+        bgGradient.cornerRadius = radius
         imageView.layer.cornerRadius = radius
         // 用 bounds + center 而不是 frame：封面有播放/暂停的缩放 transform，直接改 frame 会错位
         imageView.bounds = CGRect(origin: .zero, size: size)
@@ -239,6 +335,7 @@ final class CoverPageView: UIView {
 final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate, UIScrollViewDelegate {
     private let bgImageView = UIImageView()
     private let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
+    private let ambient = GradientView()
     private let shade = GradientView()
     private let closeButton = UIButton(type: .custom)
     private let pager = UIView()
@@ -270,6 +367,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     private var lastTickTime: Double = -1
     private var lastSec = -1
     private var lastDur: Double = -1
+    private var lastPlayingState: Bool?
+    private var isScrubbing = false
     private var lyricLoadToken = 0
     /// 用户手动滑动歌词时暂停自动跟随，松手几秒后再平滑回到当前行
     private var lyricAutoScrollPaused = false
@@ -298,6 +397,15 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         view.addSubview(bgImageView)
         blurView.isUserInteractionEnabled = false
         view.addSubview(blurView)
+        // 随封面主色变化的氛围渐变，夹在毛玻璃和暗角之间
+        ambient.isUserInteractionEnabled = false
+        ambient.gradient.colors = [UIColor.accent.withAlphaComponent(0.42).cgColor,
+                                   UIColor.accent.withAlphaComponent(0.12).cgColor,
+                                   UIColor.clear.cgColor]
+        ambient.gradient.locations = [0, 0.55, 1]
+        ambient.gradient.startPoint = CGPoint(x: 0.5, y: 0)
+        ambient.gradient.endPoint = CGPoint(x: 0.5, y: 1)
+        view.addSubview(ambient)
         shade.gradient.colors = [
             UIColor(white: 0, alpha: 0.30).cgColor,
             UIColor(white: 0, alpha: 0.40).cgColor,
@@ -309,6 +417,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
 
         closeButton.backgroundColor = UIColor.white.withAlphaComponent(0.2)
         closeButton.layer.cornerRadius = 20
+        closeButton.layer.cornerCurve = .continuous
         closeButton.tintColor = .white
         closeButton.setImage(symbolImage("chevron.down", pointSize: 17, weight: .semibold), for: .normal)
         closeButton.addAction(UIAction { [weak self] _ in self?.close() }, for: .touchUpInside)
@@ -378,7 +487,16 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         favButton.addAction(UIAction { [weak self] _ in self?.toggleFav() }, for: .touchUpInside)
         view.addSubview(favButton)
 
+        seek.onScrubBegan = { [weak self] in
+            self?.isScrubbing = true
+        }
+        seek.onScrub = { [weak self] ratio in
+            guard let self = self else { return }
+            let d = Player.shared.duration
+            if d > 0 { self.curLabel.text = fmtTime(d * ratio) }
+        }
         seek.onSeek = { [weak self] ratio in
+            self?.isScrubbing = false
             let d = Player.shared.duration
             if d > 0 { Player.shared.seek(to: d * ratio) }
             self?.lastSec = -1
@@ -386,7 +504,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         view.addSubview(seek)
 
         for l in [curLabel, allLabel] {
-            l.font = .systemFont(ofSize: 12)
+            l.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
             l.textColor = .lyricIdle
             l.text = "0:00"
             view.addSubview(l)
@@ -402,6 +520,11 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         playButton.backgroundColor = .white
         playButton.tintColor = .ink
         playButton.layer.cornerRadius = 36
+        playButton.layer.cornerCurve = .continuous
+        playButton.layer.shadowColor = UIColor.white.cgColor
+        playButton.layer.shadowOpacity = 0.32
+        playButton.layer.shadowRadius = 18
+        playButton.layer.shadowOffset = .zero
         playButton.setImage(symbolImage("play.fill", pointSize: 26, weight: .bold), for: .normal)
         playButton.addAction(UIAction { [weak self] _ in
             Player.shared.toggle()
@@ -427,6 +550,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         super.viewDidAppear(animated)
         startTimer()
         refreshFromPlayer()
+        startKenBurns()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -444,6 +568,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         let safe = view.safeAreaInsets
         bgImageView.frame = view.bounds
         blurView.frame = view.bounds
+        ambient.frame = view.bounds
         shade.frame = view.bounds
 
         if w > h {
@@ -478,7 +603,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             artistLabel.frame = CGRect(x: col2X, y: groupTop + 29, width: max(40, col2W - 46), height: 21)
             favButton.frame = CGRect(x: col2X + col2W - 42, y: groupTop - 4, width: 42, height: 44)
             let seekY = groupTop + 56 + 10
-            seek.frame = CGRect(x: col2X, y: seekY - 5, width: col2W, height: 14)
+            seek.frame = CGRect(x: col2X - 5, y: seekY - 12, width: col2W + 10, height: 28)
             let timesY = seekY + 10
             curLabel.frame = CGRect(x: col2X, y: timesY, width: col2W / 2, height: 16)
             allLabel.frame = CGRect(x: col2X + col2W / 2, y: timesY, width: col2W / 2, height: 16)
@@ -519,7 +644,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             artistLabel.frame = CGRect(x: padX, y: nameY + 29, width: max(40, w - padX * 2 - 46), height: 21)
             favButton.frame = CGRect(x: w - padX - 42, y: nameY - 4, width: 42, height: 44)
 
-            seek.frame = CGRect(x: padX - 5, y: seekY - 5, width: w - padX * 2 + 10, height: 14)
+            seek.frame = CGRect(x: padX - 5, y: seekY - 12, width: w - padX * 2 + 10, height: 28)
             curLabel.frame = CGRect(x: padX, y: timesY, width: 120, height: 16)
             allLabel.frame = CGRect(x: w - padX - 120, y: timesY, width: 120, height: 16)
 
@@ -559,30 +684,109 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         let key = song?.key ?? ""
         if key != shownSongKey {
             shownSongKey = key
+            lastPlayingState = nil
             updateSong(song)
         }
         let playing = Player.shared.isActive
         let img = playing ? symbolImage("pause.fill", pointSize: 26, weight: .bold) : symbolImage("play.fill", pointSize: 26, weight: .bold)
-        playButton.setImage(img, for: .normal)
+        if let last = lastPlayingState, last != playing {
+            UIView.transition(with: playButton, duration: 0.18, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                self.playButton.setImage(img, for: .normal)
+            }
+        } else if lastPlayingState == nil || lastPlayingState != playing {
+            playButton.setImage(img, for: .normal)
+        }
+        lastPlayingState = playing
         // 播放时封面弹起、暂停时收缩，用弹簧动画更有液态感
         UIView.animate(withDuration: 0.55, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.5,
                        options: [.allowUserInteraction, .beginFromCurrentState]) {
             // 缩放整张卡片（封面 + 底板 + 阴影一起缩），否则暂停时封面缩小、露出一圈深色底板
             self.coverPage.wrap.transform = playing ? .identity : CGAffineTransform(scaleX: 0.88, y: 0.88)
         }
+        setCoverBreathing(playing)
+        // 播放时主按钮柔光更亮，暂停时收一点
+        playButton.layer.shadowOpacity = playing ? 0.42 : 0.2
         if let song = song { refreshFav(song) }
+    }
+
+    /// 播放时封面缓慢呼吸起伏
+    private func setCoverBreathing(_ on: Bool) {
+        let key = "breath"
+        if on {
+            guard coverPage.layer.animation(forKey: key) == nil else { return }
+            let a = CABasicAnimation(keyPath: "transform.scale")
+            a.fromValue = 1.0
+            a.toValue = 1.016
+            a.duration = 2.8
+            a.autoreverses = true
+            a.repeatCount = .infinity
+            a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            coverPage.layer.add(a, forKey: key)
+        } else {
+            coverPage.layer.removeAnimation(forKey: key)
+        }
+    }
+
+    /// 背景图缓慢推近拉远，避免静态大图
+    private func startKenBurns() {
+        guard bgImageView.layer.animation(forKey: "kenburns") == nil else { return }
+        let a = CABasicAnimation(keyPath: "transform.scale")
+        a.fromValue = 1.08
+        a.toValue = 1.2
+        a.duration = 26
+        a.autoreverses = true
+        a.repeatCount = .infinity
+        a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        bgImageView.layer.add(a, forKey: "kenburns")
     }
 
     private func updateSong(_ song: Song?) {
         guard let song = song else { return }
         nameLabel.text = song.name
         artistLabel.text = song.artist.isEmpty ? "未知歌手" : song.artist
-        Services.loadCover(for: song, into: coverImage, size: 1024)
+        // 先回到默认主色，等封面算完主色再平滑过渡过去
+        applyAmbient(.accent, strength: 0.7)
+        Services.loadCover(for: song, into: coverImage, size: 1024) { [weak self] ok in
+            guard let self = self, ok, self.shownSongKey == song.key else { return }
+            self.updateAmbient(for: self.coverImage.image)
+        }
         Services.loadCover(for: song, into: bgImageView, size: 300)
         refreshFav(song)
         loadLyrics(for: song)
         lastSec = -1
         lastDur = -1
+    }
+
+    // MARK: ambient color
+
+    private func updateAmbient(for image: UIImage?) {
+        guard let image = image else { return }
+        let key = shownSongKey
+        DispatchQueue.global(qos: .userInitiated).async {
+            let color = mkAverageColor(of: image)
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.shownSongKey == key, let color = color else { return }
+                self.applyAmbient(color)
+            }
+        }
+    }
+
+    private func applyAmbient(_ color: UIColor, strength: CGFloat = 1.0) {
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard color.getHue(&h, saturation: &s, brightness: &b, alpha: &a) else { return }
+        let sat = min(1, max(0.3, s * 1.25))
+        let bri = min(0.85, max(0.34, b * 1.05))
+        let tint = UIColor(hue: h, saturation: sat, brightness: bri, alpha: 1)
+        let colors = [tint.withAlphaComponent(0.52 * strength).cgColor,
+                      tint.withAlphaComponent(0.16 * strength).cgColor,
+                      UIColor.clear.cgColor]
+        let anim = CABasicAnimation(keyPath: "colors")
+        anim.fromValue = ambient.gradient.colors
+        anim.toValue = colors
+        anim.duration = 0.9
+        anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        ambient.gradient.colors = colors
+        ambient.gradient.add(anim, forKey: "ambient")
     }
 
     private func refreshFav(_ song: Song) {
@@ -639,6 +843,17 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             empty.textAlignment = .center
             empty.heightAnchor.constraint(equalToConstant: 120).isActive = true
             lyricStack.addArrangedSubview(empty)
+            if emptyText == "歌词加载中…" {
+                // 加载中的文字做呼吸闪烁
+                let pulse = CABasicAnimation(keyPath: "opacity")
+                pulse.fromValue = 0.35
+                pulse.toValue = 0.95
+                pulse.duration = 0.9
+                pulse.autoreverses = true
+                pulse.repeatCount = .infinity
+                pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                empty.layer.add(pulse, forKey: "pulse")
+            }
             return
         }
         for (i, line) in lines.enumerated() {
@@ -690,6 +905,11 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
                 let on = i == idx || same
                 l.alpha = on ? 1 : CGFloat(max(0.28, 0.58 - 0.07 * Double(abs(i - idx))))
                 l.transform = on ? .identity : CGAffineTransform(scaleX: 0.92, y: 0.92)
+                // 当前行加一点白色柔光，歌词层次更清楚
+                l.layer.shadowColor = UIColor.white.cgColor
+                l.layer.shadowOpacity = on ? 0.26 : 0
+                l.layer.shadowRadius = on ? 7 : 0
+                l.layer.shadowOffset = .zero
             }
         }
         if lyricPage.isHidden || view.window == nil {
@@ -788,6 +1008,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     }
 
     private func tick() {
+        if isScrubbing { return }
         let p = Player.shared
         let t = p.currentTime
         let d = p.duration
@@ -811,18 +1032,35 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
 
     private func showPage(_ n: Int, animated: Bool = true) {
         guard n != page else { return }
+        let fromCover = page == 0
         page = n
         let showCover = n == 0
-        if animated {
-            UIView.transition(with: pager, duration: 0.25, options: [.transitionCrossDissolve, .allowUserInteraction]) {
-                self.coverPage.isHidden = !showCover
-                self.lyricPage.isHidden = showCover
-            }
+        let incoming = showCover ? coverPage : lyricPage
+        let outgoing = showCover ? lyricPage : coverPage
+        if !animated {
+            incoming.isHidden = false
+            incoming.alpha = 1
+            incoming.transform = .identity
+            outgoing.isHidden = true
+            outgoing.alpha = 1
+            outgoing.transform = .identity
         } else {
-            coverPage.isHidden = !showCover
-            lyricPage.isHidden = showCover
+            incoming.isHidden = false
+            incoming.alpha = 0
+            incoming.transform = CGAffineTransform(translationX: 0, y: fromCover ? 28 : -28)
+            UIView.animate(withDuration: 0.44, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.5,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) {
+                incoming.alpha = 1
+                incoming.transform = .identity
+                outgoing.alpha = 0
+                outgoing.transform = CGAffineTransform(translationX: 0, y: showCover ? 24 : -24)
+            } completion: { _ in
+                outgoing.isHidden = true
+                outgoing.alpha = 1
+                outgoing.transform = .identity
+            }
         }
-        UIView.animate(withDuration: 0.28) { self.dots.page = n }
+        dots.page = n
         if n == 1 { resumeLyricAutoScroll(animated: true) }
     }
 
@@ -935,4 +1173,23 @@ private extension Array {
         if index >= 0 && index < count { return self[index] }
         return nil
     }
+}
+
+/// 取封面平均色，用来给播放页做氛围渐变。
+private let mkColorContext = CIContext(options: nil)
+private func mkAverageColor(of image: UIImage) -> UIColor? {
+    guard let cg = image.cgImage else { return nil }
+    let ci = CIImage(cgImage: cg)
+    guard let filter = CIFilter(name: "CIAreaAverage",
+                                parameters: [kCIInputImageKey: ci,
+                                             kCIInputExtentKey: CIVector(cgRect: ci.extent)]),
+          let output = filter.outputImage else { return nil }
+    var pixel = [UInt8](repeating: 0, count: 4)
+    mkColorContext.render(output, toBitmap: &pixel, rowBytes: 4,
+                          bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                          format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+    return UIColor(red: CGFloat(pixel[0]) / 255.0,
+                   green: CGFloat(pixel[1]) / 255.0,
+                   blue: CGFloat(pixel[2]) / 255.0,
+                   alpha: 1)
 }
