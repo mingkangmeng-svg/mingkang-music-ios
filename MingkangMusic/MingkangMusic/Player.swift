@@ -46,6 +46,26 @@ enum AudioSessionSetup {
 /// 于是 `Store` 写入、`.playerState` / `.libraryChanged` 通知、迷你播放器刷新（改 UIImageView、
 /// 重建 stack view）全部跑到后台线程执行，UIKit 在后台线程被改 → EXC_BAD_ACCESS 闪退。
 /// 现在把类整体标记为 @MainActor，网络等耗时操作在 await 时仍然会自动切到后台执行。
+/// 锁屏 / AirPlay 封面内存缓存：
+/// 提前为下一首准备好「已降采样、已转成不透明 sRGB 方形」的封面，切歌时锁屏能立刻换图，
+/// 不用等网络和解码，避免展开封面时模糊背景长时间停在旧图后突然重建。
+private enum ArtworkMemoryCache {
+    final class Entry {
+        let image: UIImage
+        let jpeg: Data?
+        init(image: UIImage, jpeg: Data?) {
+            self.image = image
+            self.jpeg = jpeg
+        }
+    }
+    static let shared: NSCache<NSString, Entry> = {
+        let c = NSCache<NSString, Entry>()
+        c.countLimit = 6
+        c.totalCostLimit = 32 * 1024 * 1024
+        return c
+    }()
+}
+
 @MainActor
 final class Player {
     static let shared = Player()
@@ -83,6 +103,9 @@ final class Player {
     private var playTask: Task<Void, Never>?
     /// 封面的 JPEG 数据只在下载完成时编码一次（后台线程），AirPlay 元数据反复刷新时直接复用，不在主线程重复编码
     private var artworkJPEG: Data?
+    /// 交给系统的 MPMediaItemArtwork 实例按封面复用，避免每次刷新 nowPlayingInfo 都新建对象触发系统重新处理封面
+    private var nowPlayingArtwork: MPMediaItemArtwork?
+    private var nowPlayingArtworkKey = ""
     private var lastRepublish = Date.distantPast
     private var timeObs: Any?
     /// 多首歌的歌词内存缓存（最近播放过的歌切回来秒出）
@@ -330,15 +353,29 @@ final class Player {
         attach(item, for: song)
     }
 
-    /// 换歌的第一时间就刷新锁屏 / 控制中心：先显示新歌歌名和歌手，清掉上一首的封面、歌词和进度，
-    /// 并行去拉封面，不必等播放地址解析完（以前要等音频开始加载后才开始拉封面，锁屏会长时间停在上一首）。
+    /// 换歌的第一时间就刷新锁屏 / 控制中心：先显示新歌歌名和歌手，并行去拉封面，不必等播放地址解析完。
+    /// 注意：切歌时不再先把 nowPlayingInfo 里的封面清空——清空会让锁屏上已经展开的封面和毛玻璃背景
+    /// 整个塌掉再重建，紧接着新封面到达又要重建一次，表现为展开封面后切歌背景变化卡顿。
+    /// 现在保留旧封面，等新封面就绪后一次性替换；下一首封面已提前缓存在内存里，通常能立即换上新图。
     private func prepareNowPlaying(for song: Song) {
         nowLyricLines = []
         nowLyricText = ""
         if artworkKey != song.key + "|" + song.pic {
-            var cleared = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-            cleared[MPMediaItemPropertyArtwork] = nil
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = cleared
+            artworkTask?.cancel()
+            artworkTask = nil
+            artworkKey = song.key + "|" + song.pic
+            if let hit = ArtworkMemoryCache.shared.object(forKey: artworkKey as NSString) {
+                artworkImage = hit.image
+                artworkJPEG = hit.jpeg
+                let art = MPMediaItemArtwork(boundsSize: hit.image.size) { _ in hit.image }
+                nowPlayingArtwork = art
+                nowPlayingArtworkKey = artworkKey
+            } else {
+                artworkImage = nil
+                artworkJPEG = nil
+                nowPlayingArtwork = nil
+                nowPlayingArtworkKey = ""
+            }
         }
         // 播放项还是上一首的，时长 / 进度直接按新歌的元数据写入，避免读到上一首的进度和时长后再覆盖
         let metaDuration = song.duration > 0 ? Double(song.duration) / 1000.0 : 0
@@ -424,12 +461,7 @@ final class Player {
         attachedSongKey = song.key
         let sameArt = artworkKey == song.key + "|" + song.pic
         item.externalMetadata = metadataItems(for: song, artwork: sameArt ? artworkImage : nil)
-        // 换歌时先清掉上一首的封面，避免锁屏 / AirPlay 继续显示旧封面
-        if !sameArt {
-            var cleared = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-            cleared[MPMediaItemPropertyArtwork] = nil
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = cleared
-        }
+        // 锁屏封面不在换歌时清空，避免展开的封面 / 模糊背景被拆掉重建；新封面就绪后直接替换
         av.replaceCurrentItem(with: item)
         if item.status == .readyToPlay { startPlaying() }
 
@@ -651,6 +683,13 @@ final class Player {
     private func prefetchNext() {
         guard let n = planNext(), n < queue.count else { return }
         let song = queue[n]
+        // 提前把下一首封面缓存在内存（已是锁定尺寸的 sRGB 图），切歌时锁屏封面与模糊背景可立即替换
+        if ArtworkMemoryCache.shared.object(forKey: (song.key + "|" + song.pic) as NSString) == nil {
+            let localArt = Store.shared.localArtPath(for: song)
+            Task.detached(priority: .utility) {
+                _ = await Player.fetchArtwork(for: song, localPath: localArt)
+            }
+        }
         if Store.shared.localAudioPath(for: song) != nil { return }
         // 波点歌曲固定走标准音质，预取 key 必须和 makeItem 一致，否则音质不是标准时预取白做
         let lv = song.source == 1 ? "standard" : Store.shared.state.settings.quality
@@ -734,10 +773,22 @@ final class Player {
         let active = isActive
         info[MPNowPlayingInfoPropertyPlaybackRate] = active ? 1.0 : 0.0
         info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
-        // 信息字典被重置过（例如被系统清空）时，把当前歌曲已经拿到的封面补回去
-        if info[MPMediaItemPropertyArtwork] == nil, let img = artworkImage,
-           artworkKey == song.key + "|" + song.pic {
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+        // 复用同一个 MPMediaItemArtwork 实例：对象没变时系统不会重新解析 / 重新生成锁屏模糊背景
+        let artKey = song.key + "|" + song.pic
+        if artworkKey == artKey, info[MPMediaItemPropertyArtwork] == nil || nowPlayingArtworkKey == artKey {
+            if nowPlayingArtwork == nil || nowPlayingArtworkKey != artKey, let img = artworkImage {
+                let art = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+                nowPlayingArtwork = art
+                nowPlayingArtworkKey = artKey
+            }
+            if nowPlayingArtworkKey == artKey, let art = nowPlayingArtwork {
+                info[MPMediaItemPropertyArtwork] = art
+            }
+        }
+        // 内容完全一致时不重复写入，减少系统侧无谓的锁屏 / 控制中心刷新
+        if let cur = MPNowPlayingInfoCenter.default().nowPlayingInfo, (cur as NSDictionary).isEqual(to: info) {
+            MPNowPlayingInfoCenter.default().playbackState = active ? .playing : .paused
+            return
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState = active ? .playing : .paused
@@ -869,8 +920,16 @@ final class Player {
         if artworkKey == key, artworkImage != nil || artworkTask != nil { return }
         artworkTask?.cancel()
         artworkKey = key
+        // 内存缓存命中（下一首已提前预取 / 刚播过）：同步替换，锁屏封面与模糊背景只重建一次
+        if let hit = ArtworkMemoryCache.shared.object(forKey: key as NSString) {
+            artworkTask = nil
+            applyArtwork(hit.image, jpeg: hit.jpeg, for: song, key: key)
+            return
+        }
         artworkImage = nil
         artworkJPEG = nil
+        nowPlayingArtwork = nil
+        nowPlayingArtworkKey = ""
         let localPath = Store.shared.localArtPath(for: song)
         artworkTask = Task { [weak self] in
             let result = await Player.fetchArtwork(for: song, localPath: localPath)
@@ -878,15 +937,26 @@ final class Player {
                   self.artworkKey == key, self.currentSong?.key == song.key else { return }
             self.artworkTask = nil
             guard let (img, jpeg) = result else { return }
-            self.artworkImage = img
-            self.artworkJPEG = jpeg
+            self.applyArtwork(img, jpeg: jpeg, for: song, key: key)
+        }
+    }
+
+    /// 把新封面一次性写进锁屏信息与 AirPlay 元数据（替换旧封面，不再先清空再设置，避免模糊背景重建两次）。
+    private func applyArtwork(_ img: UIImage, jpeg: Data?, for song: Song, key: String) {
+        guard artworkKey == key else { return }
+        artworkImage = img
+        artworkJPEG = jpeg
+        let art = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+        nowPlayingArtwork = art
+        nowPlayingArtworkKey = key
+        if currentSong?.key == song.key {
             var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+            info[MPMediaItemPropertyArtwork] = art
             MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-            // 封面到了之后补进 AirPlay 元数据；只写到确实是这首歌的播放项（切歌解析期间当前项可能还是上一首）
-            if self.attachedSongKey == song.key {
-                self.av.currentItem?.externalMetadata = self.metadataItems(for: song, artwork: img)
-            }
+        }
+        // 封面到了之后补进 AirPlay 元数据；只写到确实是这首歌的播放项（切歌解析期间当前项可能还是上一首）
+        if attachedSongKey == song.key {
+            av.currentItem?.externalMetadata = metadataItems(for: song, artwork: img)
         }
     }
 
@@ -896,15 +966,44 @@ final class Player {
         loadArtwork(for: song)
     }
 
+    /// 锁屏展开封面时系统会对封面做实时模糊：统一转成不透明、标准 sRGB、最长边不超过 1024 的方形图，
+    /// 避免带透明通道 / 宽色域 / 非方形图片让系统模糊管线多做大图合成和色彩空间转换。
+    nonisolated private static func squareOpaqueArtwork(_ raw: UIImage) -> UIImage {
+        let w = max(1, raw.size.width), h = max(1, raw.size.height)
+        let side = min(1024, max(w, h))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        format.preferredRange = .standard
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format)
+        return renderer.image { _ in
+            let scale = max(side / w, side / h)
+            let dw = w * scale, dh = h * scale
+            raw.draw(in: CGRect(x: (side - dw) / 2, y: (side - dh) / 2, width: dw, height: dh))
+        }
+    }
+
     nonisolated private static func fetchArtwork(for song: Song, localPath: String?) async -> (UIImage, Data?)? {
+        let cacheKey = (song.key + "|" + song.pic) as NSString
+        if let hit = ArtworkMemoryCache.shared.object(forKey: cacheKey) {
+            return (hit.image, hit.jpeg)
+        }
+        func store(_ img: UIImage) -> (UIImage, Data?)? {
+            let jpeg = img.jpegData(compressionQuality: 0.85)
+            let cost = Int(img.size.width * img.size.height * 4) + (jpeg?.count ?? 0)
+            ArtworkMemoryCache.shared.setObject(ArtworkMemoryCache.Entry(image: img, jpeg: jpeg),
+                                                forKey: cacheKey, cost: cost)
+            return (img, jpeg)
+        }
         func decode(_ data: Data) -> UIImage? {
             guard data.count > 512 else { return nil }
-            return ImageLoader.downsample(data: data, maxPixel: 1024) ?? UIImage(data: data)
+            let raw = ImageLoader.downsample(data: data, maxPixel: 1024) ?? UIImage(data: data)
+            return raw.map { squareOpaqueArtwork($0) }
         }
         if let path = localPath,
            let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe),
            let img = decode(data) {
-            return (img, img.jpegData(compressionQuality: 0.85))
+            return store(img)
         }
         var queue: [String] = []
         func enqueue(_ raw: String) {
@@ -932,7 +1031,7 @@ final class Player {
                 if Task.isCancelled { return nil }
                 if let data = try? await HTTP.bytes(url: url, headers: ["User-Agent": "Mozilla/5.0"], timeout: 15),
                    let img = decode(data) {
-                    return (img, img.jpegData(compressionQuality: 0.85))
+                    return store(img)
                 }
                 if attempt == 0 { try? await Task.sleep(nanoseconds: 800_000_000) }
             }

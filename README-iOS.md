@@ -445,3 +445,10 @@ MingkangMusic/
 - **缓存上限**：`CacheManager` 在 15 天过期清理之外新增 2GB 播放缓存上限，按最近访问时间淘汰最旧的整首音频缓存（跳过正在播放文件、不动 `Documents/Music` 已下载歌曲），新缓存落盘后也会触发检查。
 - **预取与重试修复**：`prefetchNext` 对波点歌曲使用与 `makeItem` 一致的 `standard` 音质 key，`urlCache` 超过 8 条改为只淘汰最旧一条；连续失败阈值统一为 3 次；单曲循环自动重播前补调 `activateSession()`。
 - **ATS 收紧**：`Info.plist` 移除全量 `NSAllowsArbitraryLoads`，改为 `NSAllowsArbitraryLoadsForMedia` + 网易云 / 酷我相关域名例外，保留媒体与已知 CDN 的兼容性。
+
+## 锁屏展开封面切歌模糊背景卡顿优化
+
+- **切歌不再先清空锁屏封面**：旧逻辑换歌时先把 `nowPlayingInfo` 里的封面置空，再异步设置新封面。锁屏上已经展开的封面与实时毛玻璃背景会因此先整个塌掉重建一次，新封面到达后又重建一次，表现为展开封面后切歌背景变化明显卡顿。现在保留旧封面直到新封面就绪，再一次性替换，整个切歌只触发一次背景更新。
+- **下一首封面预取与内存缓存**：新增 `ArtworkMemoryCache`（最多 6 张、上限 32MB），`prefetchNext` 在准备下一首播放地址的同时提前下载 / 读取并解码下一首封面；切歌时 `prepareNowPlaying` 直接命中缓存，把新歌名、歌手与新封面在同一次 `nowPlayingInfo` 写入里提交，不必等待网络和解码，也不会出现旧封面停留过久。
+- **封面统一处理为不透明标准 sRGB 方形图**：系统在锁屏展开封面时会对封面做实时模糊，新增 `squareOpaqueArtwork` 把封面转成无透明通道、标准 sRGB、最长边不超过 1024 的方形位图（小图不放大），避免带透明 / 宽色域 / 非方形大图让系统模糊管线多做合成与色彩空间转换。
+- **复用 `MPMediaItemArtwork` 并跳过重复写入**：同一张封面只创建一个 `MPMediaItemArtwork` 实例并复用到后续所有 `nowPlayingInfo` 刷新，内容未变化时跳过重复赋值，减少歌词逐行刷新、缓冲状态变化时对锁屏 / 控制中心的无效刷新。
