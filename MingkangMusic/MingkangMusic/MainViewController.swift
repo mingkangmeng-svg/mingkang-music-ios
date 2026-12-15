@@ -223,8 +223,35 @@ final class SongListView: UIView {
         rows.isEmpty ? 64 : CGFloat(rows.count) * rowHeight + CGFloat(max(0, rows.count - 1)) * spacing
     }
 
+    /// 当前视口顶部正在看的那一行（索引 + 歌曲 key），列表内容变化后用它把同一首歌锚定在原位置。
+    func viewportAnchor(in scrollView: UIScrollView) -> (index: Int, key: String)? {
+        guard !rows.isEmpty, bounds.width > 0 else { return nil }
+        let rect = scrollView.convert(scrollView.bounds, to: self)
+        let step = rowHeight + spacing
+        let idx = max(0, min(rows.count - 1, Int(floor(max(0, rect.minY) / step))))
+        return (idx, rows[idx].key)
+    }
+
+    /// 替换数据源后恢复视口：同一首歌在新列表里的位置变了（前面增删了行）就按行差补偿偏移，
+    /// 不再让 scrollView 因为内容高度变化被夹回顶部，也不会丢掉用户当前的滚动位置。
+    func restoreViewport(anchor: (index: Int, key: String)?, oldOffset: CGPoint, in scrollView: UIScrollView) {
+        var targetY = oldOffset.y
+        if let a = anchor, let newIndex = rows.firstIndex(where: { $0.key == a.key }) {
+            let step = rowHeight + spacing
+            targetY += CGFloat(newIndex - a.index) * step
+        }
+        let maxY = max(0, scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
+        targetY = min(max(targetY, -scrollView.adjustedContentInset.top), maxY)
+        let cur = scrollView.contentOffset
+        if abs(cur.y - targetY) > 0.5 || abs(cur.x - oldOffset.x) > 0.5 {
+            scrollView.setContentOffset(CGPoint(x: oldOffset.x, y: targetY), animated: false)
+        }
+    }
+
     func setRows(_ newRows: [Song], scrollView: UIScrollView) {
         let oldRows = rows
+        let oldOffset = scrollView.contentOffset
+        let anchor = viewportAnchor(in: scrollView)
         rows = newRows
         // 原地刷新时，同一位置还是同一首歌的可见卡片直接保留，避免封面闪一下；其余回收复用
         let dropped = visibleCards.filter { entry in
@@ -238,7 +265,10 @@ final class SongListView: UIView {
         heightConstraint.constant = contentHeight
         emptyLabel.isHidden = !rows.isEmpty
         setNeedsLayout()
+        superview?.setNeedsLayout()
+        scrollView.setNeedsLayout()
         scrollView.layoutIfNeeded()
+        restoreViewport(anchor: anchor, oldOffset: oldOffset, in: scrollView)
         // 保留的卡片也要重绑闭包（队列快照可能已变化）
         for (index, card) in visibleCards where index < rows.count {
             onBindCard?(card, index, rows[index])
@@ -375,6 +405,8 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     private var neteaseFavSyncedAt = Date.distantPast
     private weak var activeListView: SongListView?
     private weak var activeHeaderLabel: UILabel?
+    /// 滚动中被推迟的原地刷新：等手指抬起 / 惯性减速结束后再应用，避免滚动途中列表被重置位置
+    private var pendingListRefresh: (list: [Song], header: String?)?
     private var edgePan: UIScreenEdgePanGestureRecognizer!
 
     // MARK: lifecycle
@@ -958,6 +990,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     }
 
     private func clearContent() {
+        pendingListRefresh = nil
         activeListView?.recycleAll()
         activeListView = nil
         activeHeaderLabel = nil
@@ -1155,8 +1188,12 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         let g = nextGen()
         Task {
             do {
-                let hot = try await NeteaseAPI.hotChart(limit: 100)
-                let bd = (try? await BodianAPI.recommend()) ?? []
+                // 两个歌单并行请求，不再串行等待：缓存展示期间更快拿到完整列表，
+                // 两个来源合并成同一份固定列表一次性提交，不会分两批加载
+                async let hotTask = NeteaseAPI.hotChart(limit: 100)
+                async let bdTask = BodianAPI.recommend()
+                let hot = try await hotTask
+                let bd = (try? await bdTask) ?? []
                 let all = hot + bd
                 if all.isEmpty { throw HTTPError("加载失败") }
                 let oldCacheKeys = store.state.hotCache.map { $0.key }
@@ -1169,7 +1206,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
                     // 内容已显示在屏幕上时原地刷新：相同内容直接跳过，有变化也只替换行，
                     // 不重建整页、不播放入场动画，并保持当前滚动位置，避免“再跳一下”
                     if !self.refreshSongListInPlace(all, header: "热歌榜") {
-                        self.renderSongList(all, header: "热歌榜", options: opts)
+                        self.renderSongList(all, header: "热歌榜", options: opts, animated: false)
                     }
                 }
             } catch {
@@ -1614,6 +1651,8 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
         contentStack.addArrangedSubview(listView)
         scrollView.layoutIfNeeded()
+        // 新页面从顶部开始显示，避免沿用上一个页面的滚动位置
+        scrollView.setContentOffset(CGPoint(x: 0, y: -scrollView.adjustedContentInset.top), animated: false)
         fillRows(list)
         if animated { animateContentIn() }
     }
@@ -1625,17 +1664,39 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         guard let listView = activeListView, listView.superview != nil else { return false }
         let list = dedupeSongs(input)
         if let h = header, activeHeaderLabel?.text != h { activeHeaderLabel?.text = h }
-        let oldKeys = shown.map { $0.key }
-        let newKeys = list.map { $0.key }
-        if oldKeys == newKeys { return true }
-        shown = list
-        let offset = scrollView.contentOffset
-        listView.setRows(list, scrollView: scrollView)
-        let maxY = max(0, scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
-        let y = min(max(offset.y, 0), maxY)
-        scrollView.setContentOffset(CGPoint(x: offset.x, y: y), animated: false)
-        listView.updateVisible(in: scrollView, force: true)
+        if shown.map({ $0.key }) == list.map({ $0.key }) { return true }
+        // 用户正在拖动或惯性滚动时先记下新数据，等滚动停止后再原地替换：
+        // 避免刷新内容时列表高度变化 / 触发布局把当前浏览位置弹回开头
+        if scrollView.isDragging || scrollView.isDecelerating {
+            pendingListRefresh = (list, header)
+            return true
+        }
+        applyListRefresh(list, header: header, to: listView)
         return true
+    }
+
+    /// 滚动停止后再应用被推迟的列表刷新，保持当前看到的那首歌和滑动位置不变。
+    private func applyPendingListRefreshIfNeeded() {
+        guard let pending = pendingListRefresh else { return }
+        pendingListRefresh = nil
+        guard let listView = activeListView, listView.superview != nil else { return }
+        if shown.map({ $0.key }) == pending.list.map({ $0.key }) { return }
+        applyListRefresh(pending.list, header: pending.header, to: listView)
+    }
+
+    private func applyListRefresh(_ list: [Song], header: String?, to listView: SongListView) {
+        guard activeListView === listView else { return }
+        if let h = header, activeHeaderLabel?.text != h { activeHeaderLabel?.text = h }
+        let offset = scrollView.contentOffset
+        let anchor = listView.viewportAnchor(in: scrollView)
+        shown = list
+        UIView.performWithoutAnimation {
+            listView.setRows(list, scrollView: scrollView)
+            scrollView.layoutIfNeeded()
+            // setRows 内部已按锚点恢复一次；这里再兜底一次，防止布局在下一轮把偏移夹回顶部
+            listView.restoreViewport(anchor: anchor, oldOffset: offset, in: scrollView)
+            listView.updateVisible(in: scrollView, force: true)
+        }
     }
 
     // MARK: actions
@@ -1751,6 +1812,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         guard scrollView === self.scrollView else { return }
         if !decelerate {
             ImageLoader.shared.suppressFade = false
+            applyPendingListRefreshIfNeeded()
             loadVisibleCovers()
         }
     }
@@ -1758,12 +1820,14 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
         guard scrollView === self.scrollView else { return }
         ImageLoader.shared.suppressFade = false
+        applyPendingListRefreshIfNeeded()
         loadVisibleCovers()
     }
 
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
         guard scrollView === self.scrollView else { return }
         ImageLoader.shared.suppressFade = false
+        applyPendingListRefreshIfNeeded()
         // 程序滚动（如回到顶部）结束时补扫一次，避免最后不足 48pt 的位移漏掉封面
         loadVisibleCovers()
     }
