@@ -29,6 +29,8 @@ final class Player {
     private var routeObs: NSObjectProtocol?
 
     private var retried = false
+    /// 播放失败后的降级阶段：0 原音质 → 1 极高 → 2 标准 → 3 放弃跳歌
+    private var retryStage = 0
     private var consecutiveFailures = 0
     /// 切换播放音质后重新加载当前歌曲时，用来恢复进度与播放状态
     private var resumeAfterReload: (time: Double, active: Bool)?
@@ -36,6 +38,7 @@ final class Player {
     /// 随机模式的播放历史，「上一首」回到真正听过的上一首
     private var history: [Int] = []
     private var artworkKey = ""
+    private var artworkImage: UIImage?
 
     private init() {
         av.volume = Float(max(0, min(1, Store.shared.state.settings.volume)))
@@ -208,7 +211,7 @@ final class Player {
         queue = list
         history.removeAll()
         index = max(0, min(startIndex, list.count - 1))
-        retried = false
+        retried = false; retryStage = 0
         consecutiveFailures = 0
         resumeAfterReload = nil
         Task { await playCurrent() }
@@ -218,7 +221,7 @@ final class Player {
         guard let song = currentSong else { return }
         token += 1
         let myToken = token
-        retried = false
+        retried = false; retryStage = 0
         resumeAfterReload = nil
 
         activateSession()
@@ -257,9 +260,36 @@ final class Player {
         }
     }
 
+    /// AirPlay / 外部播放：接收端读的是 AVPlayerItem.externalMetadata，而不是锁屏的 nowPlayingInfo，
+    /// 所以必须在播放项上带上歌名、歌手、专辑和封面，AirPlay 设备才会显示。
+    private func metadataItems(for song: Song, artwork: UIImage?) -> [AVMetadataItem] {
+        func make(_ id: AVMetadataIdentifier, _ value: NSCopying & NSObjectProtocol) -> AVMetadataItem {
+            let m = AVMutableMetadataItem()
+            m.identifier = id
+            m.value = value
+            m.extendedLanguageTag = "und"
+            return m
+        }
+        var items = [make(.commonIdentifierTitle, song.name as NSString),
+                     make(.commonIdentifierArtist, (song.artist.isEmpty ? "未知歌手" : song.artist) as NSString)]
+        if !song.album.isEmpty { items.append(make(.commonIdentifierAlbumName, song.album as NSString)) }
+        if let art = artwork, let data = art.jpegData(compressionQuality: 0.85) {
+            items.append(make(.commonIdentifierArtwork, data as NSData))
+        }
+        return items
+    }
+
     private func attach(_ item: AVPlayerItem, for song: Song) {
         statusObs?.invalidate()
         statusObs = nil
+        let sameArt = artworkKey == song.key + "|" + song.pic
+        item.externalMetadata = metadataItems(for: song, artwork: sameArt ? artworkImage : nil)
+        // 换歌时先清掉上一首的封面，避免锁屏 / AirPlay 继续显示旧封面
+        if !sameArt {
+            var cleared = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+            cleared[MPMediaItemPropertyArtwork] = nil
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = cleared
+        }
         av.replaceCurrentItem(with: item)
         if item.status == .readyToPlay { startPlaying() }
 
@@ -308,7 +338,7 @@ final class Player {
         let pos = currentTime
         token += 1
         let myToken = token
-        retried = false
+        retried = false; retryStage = 0
         consecutiveFailures = 0
         Task {
             let item = await self.makeItem(for: song)
@@ -325,34 +355,46 @@ final class Player {
     private func handleFailure() {
         guard let song = currentSong else { return }
         consecutiveFailures += 1
-        if consecutiveFailures > 3 {
+        if consecutiveFailures > 6 {
             consecutiveFailures = 0
             Toast.show("连续播放失败，请检查网络后重试")
             postState()
             return
         }
-        guard !retried else {
-            Toast.show("播放失败，已跳到下一首")
-            if queue.count > 1 { next(auto: true) }
+        let isLocal = Store.shared.localAudioPath(for: song) != nil
+        retryStage += 1
+        // 在线歌曲逐级降音质重试：无损文件大/流式解析失败（提示文件过大等）时，降到 mp3 基本都能播
+        let ladder: [String] = {
+            let q = Store.shared.state.settings.quality
+            switch q {
+            case "lossless": return ["exhigh", "standard"]
+            case "exhigh": return ["higher", "standard"]
+            default: return ["standard"]
+            }
+        }()
+        if !isLocal, retryStage <= ladder.count {
+            let level = ladder[retryStage - 1]
+            token += 1
+            let myToken = token
+            let detail = av.currentItem?.error?.localizedDescription ?? ""
+            Task {
+                let item = await self.makeItem(for: song, level: level)
+                guard myToken == self.token else { return }
+                if let item = item {
+                    Toast.show(detail.isEmpty ? "这个音质播不了，已自动降级重试" : "播放出错（\(detail)），已自动降级重试")
+                    self.attach(item, for: song)
+                } else {
+                    self.skipAfterFailure()
+                }
+            }
             return
         }
-        retried = true
-        token += 1
-        let myToken = token
-        // 无损（FLAC 流）在个别网络/机型上会解析失败，自动退一档极高音质保住播放
-        let q = Store.shared.state.settings.quality
-        let fallbackLevel: String? = (q == "lossless" && Store.shared.localAudioPath(for: song) == nil) ? "exhigh" : nil
-        Task {
-            let item = await self.makeItem(for: song, level: fallbackLevel)
-            guard myToken == self.token else { return }
-            if let item = item {
-                if fallbackLevel != nil { Toast.show("当前网络无法播放无损，已切到极高音质") }
-                self.attach(item, for: song)
-            } else if self.queue.count > 1 {
-                Toast.show("播放失败，已跳到下一首")
-                self.next(auto: true)
-            }
-        }
+        skipAfterFailure()
+    }
+
+    private func skipAfterFailure() {
+        Toast.show("播放失败，已跳到下一首")
+        if queue.count > 1 { next(auto: true) } else { postState() }
     }
 
     func toggle() {
@@ -365,7 +407,7 @@ final class Player {
             return
         }
         if item.status == .failed {
-            retried = false
+            retried = false; retryStage = 0
             Task { await playCurrent() }
             return
         }
@@ -390,7 +432,7 @@ final class Player {
             av.play()
             return
         }
-        retried = false
+        retried = false; retryStage = 0
         if mode == .shuffle && queue.count > 1 {
             history.append(index)
             if history.count > 100 { history.removeFirst() }
@@ -409,7 +451,7 @@ final class Player {
             seek(to: 0)
             return
         }
-        retried = false
+        retried = false; retryStage = 0
         let mode = PlayMode(rawValue: Store.shared.state.settings.mode) ?? .order
         if mode == .shuffle, let last = history.popLast(), last < queue.count {
             index = last
@@ -450,6 +492,8 @@ final class Player {
             info[MPMediaItemPropertyPlaybackDuration] = d
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
         }
+        info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
+        info[MPNowPlayingInfoPropertyIsLiveStream] = false
         info[MPNowPlayingInfoPropertyPlaybackRate] = playing ? 1.0 : 0.0
         info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
@@ -460,6 +504,7 @@ final class Player {
         let key = song.key + "|" + song.pic
         if artworkKey == key { return }
         artworkKey = key
+        artworkImage = nil
         Task {
             var image: UIImage?
             if let path = Store.shared.localArtPath(for: song) {
@@ -472,9 +517,12 @@ final class Player {
                 }
             }
             guard let img = image, self.artworkKey == key, self.currentSong?.key == song.key else { return }
+            self.artworkImage = img
             var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
             MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+            // 封面到了之后补进 AirPlay 元数据
+            self.av.currentItem?.externalMetadata = self.metadataItems(for: song, artwork: img)
         }
     }
 }

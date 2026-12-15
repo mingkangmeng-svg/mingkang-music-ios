@@ -4,9 +4,14 @@
 
 - 应用名：明康音乐
 - Bundle ID：`com.mingkang.music`
-- 版本：1.0.10 (1010)
+- 版本：1.0.11 (1011)
 - 最低系统：iOS 14.0
 - 工程文件：`MingkangMusic.xcodeproj`（用 Xcode 打开，已带共享 Scheme `MingkangMusic`）
+
+## 0.1 1.0.11 追加修复
+
+- 个别歌曲提示「文件过大」等而播不了：播放失败后按 无损 → 极高 → 标准 逐级降音质自动重试，仍失败再跳下一首。
+- AirPlay 不显示封面/歌手：播放项补上 `externalMetadata`（歌名、歌手、专辑、封面），封面加载完成后再补进；锁屏信息补上 `MediaType=audio`，换歌时先清旧封面。
 
 ## 0. 1.0.7 修复了什么
 
