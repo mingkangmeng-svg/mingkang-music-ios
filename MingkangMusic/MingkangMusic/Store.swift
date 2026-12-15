@@ -176,6 +176,7 @@ final class Store {
         state.favorites = list
         save()
         postOnMain(.libraryChanged)
+        postOnMain(.favoritesChanged)
         return on
     }
 
@@ -195,7 +196,11 @@ final class Store {
                 changed = true
             }
         }
-        if changed { save() }
+        if changed {
+            save()
+            postOnMain(.libraryChanged)
+            postOnMain(.favoritesChanged)
+        }
     }
 
     // MARK: local index (musicDir/index.json)

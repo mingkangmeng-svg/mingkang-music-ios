@@ -198,7 +198,6 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         case favorites
         case recent
         case local
-        case playlist(id: String, name: String)
     }
 
     // MARK: views
@@ -234,6 +233,9 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     private var mineReloading = false
     private var lastMineReload = Date.distantPast
     private var bodianSynced = false
+    private var neteaseFavSyncing = false
+    private var neteaseFavSyncedAt = Date.distantPast
+    private var songRows: [SongRowView] = []
     private var edgePan: UIScreenEdgePanGestureRecognizer!
 
     // MARK: lifecycle
@@ -247,9 +249,12 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         buildSearchRow()
         buildBody()
         buildMiniAndTabs()
+        syncNeteaseFavs()
+        if Store.shared.bodianLoggedIn { syncBodianFavs() }
 
         NotificationCenter.default.addObserver(self, selector: #selector(playerStateChanged), name: .playerState, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(libraryChanged), name: .libraryChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(favoritesChanged), name: .favoritesChanged, object: nil)
 
         edgePan = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(edgePanned(_:)))
         edgePan.edges = .left
@@ -283,7 +288,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === edgePan {
-            // 只有进入二级页面（收藏 / 最近 / 本地 / 歌单）时，左边缘侧滑才用来返回
+            // 只有进入二级页面（收藏 / 最近 / 本地）时，左边缘侧滑才用来返回
             return sub != nil
         }
         return true
@@ -543,7 +548,6 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             case .favorites: newTitle = "我的收藏"
             case .recent: newTitle = "最近播放"
             case .local: newTitle = "本地歌曲"
-            case .playlist(_, let name): newTitle = name
             }
         } else {
             switch curTab {
@@ -662,8 +666,27 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         }
         refreshAccountHeader()
         miniPlayer.refresh()
+        syncNeteaseFavs()
         if curTab == .mine && sub == nil {
-            scheduleMineReload()
+            scheduleMineReload(force: true)
+        }
+    }
+
+    /// 收藏增删：当前列表里的 ♥ 立即同步；收藏页 / 我的页同步刷新
+    @objc private func favoritesChanged() {
+        guard Thread.isMainThread else {
+            Task { @MainActor [weak self] in self?.favoritesChanged() }
+            return
+        }
+        for row in songRows { row.refreshFav(animated: false) }
+        refreshAccountHeader()
+        miniPlayer.refresh()
+        if curTab == .mine {
+            if sub == nil {
+                scheduleMineReload(force: true)
+            } else if sub == .favorites {
+                openFavorites()
+            }
         }
     }
 
@@ -723,7 +746,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             } else {
                 loadDaily()
             }
-        case .favorites, .recent, .local, .playlist:
+        case .favorites, .recent, .local:
             curTab = .mine
             sub = nil
             gen += 1
@@ -777,6 +800,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     }
 
     private func clearContent() {
+        songRows = []
         for v in contentStack.arrangedSubviews {
             contentStack.removeArrangedSubview(v)
             v.removeFromSuperview()
@@ -1200,102 +1224,9 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         }
         contentStack.addArrangedSubview(cardWrap(e4, height: 74))
 
-        contentStack.addArrangedSubview(sectionHeader("网易云我的歌单", top: 12))
-        let hintWrap = UIView()
-        let hint = mkLabel("", size: 13, color: .sub, lines: 0)
-        hint.translatesAutoresizingMaskIntoConstraints = false
-        hintWrap.addSubview(hint)
-        NSLayoutConstraint.activate([
-            hint.leadingAnchor.constraint(equalTo: hintWrap.leadingAnchor, constant: 2),
-            hint.trailingAnchor.constraint(equalTo: hintWrap.trailingAnchor, constant: -2),
-            hint.topAnchor.constraint(equalTo: hintWrap.topAnchor, constant: 2),
-            hint.bottomAnchor.constraint(equalTo: hintWrap.bottomAnchor, constant: -8),
-        ])
-        contentStack.addArrangedSubview(hintWrap)
-        if !store.neteaseLoggedIn {
-            hint.text = "登录网易云账号后，这里会同步你的歌单和收藏"
-        } else {
-            hint.text = "正在同步歌单…"
-            loadCloudPlaylists(hint: hint, hintWrap: hintWrap)
-        }
+        syncNeteaseFavs()
         if store.bodianLoggedIn { syncBodianFavs() }
         animateContentIn()
-    }
-
-    private func loadCloudPlaylists(hint: UILabel, hintWrap: UIView) {
-        let store = Store.shared
-        let cookie = store.state.cookie
-        let g = gen
-        let tabAtStart = curTab
-        var uid = store.state.profile?.userId ?? ""
-        Task {
-            do {
-                if uid.isEmpty, let p = await NeteaseAPI.account(cookie: cookie) {
-                    uid = p.userId
-                }
-                if uid.isEmpty { throw HTTPError("无法获取账号信息") }
-                let lists = try await NeteaseAPI.userPlaylists(uid: uid, cookie: cookie)
-                await MainActor.run {
-                    guard self.curTab == .mine, self.sub == nil, self.gen == g, tabAtStart == .mine,
-                          hintWrap.superview != nil else { return }
-                    let visible = lists.filter { !$0.name.contains("喜欢的音乐") }
-                    if visible.isEmpty {
-                        hint.text = "没有找到歌单"
-                        return
-                    }
-                    hint.text = ""
-                    for (i, pl) in visible.enumerated() {
-                        let card = self.makePlaylistRow(pl)
-                        card.alpha = 0
-                        card.transform = CGAffineTransform(translationX: 0, y: 14)
-                        self.contentStack.addArrangedSubview(card)
-                        UIView.animate(withDuration: 0.42, delay: min(Double(i), 8) * 0.04,
-                                       usingSpringWithDamping: 0.86, initialSpringVelocity: 0.4,
-                                       options: [.allowUserInteraction, .beginFromCurrentState]) {
-                            card.alpha = 1
-                            card.transform = .identity
-                        }
-                    }
-                }
-            } catch {
-                await MainActor.run {
-                    guard self.curTab == .mine, self.sub == nil, self.gen == g, hintWrap.superview != nil else { return }
-                    hint.text = "歌单同步失败，检查网络或重新登录"
-                }
-            }
-        }
-    }
-
-    private func makePlaylistRow(_ pl: PlaylistInfo) -> UIView {
-        let cover = UIImageView()
-        cover.contentMode = .scaleAspectFill
-        cover.clipsToBounds = true
-        cover.layer.cornerRadius = 8
-        cover.backgroundColor = .line
-        cover.translatesAutoresizingMaskIntoConstraints = false
-        cover.widthAnchor.constraint(equalToConstant: 56).isActive = true
-        cover.heightAnchor.constraint(equalToConstant: 56).isActive = true
-        if !pl.cover.isEmpty { ImageLoader.shared.load(pl.cover, into: cover) }
-
-        let card = makeTapCard(height: 72, radius: 16, padH: 10, padRight: 10, onTap: { [weak self] in
-            self?.openPlaylist(id: pl.id, name: pl.name)
-        }) { st in
-            st.spacing = 12
-            st.addArrangedSubview(cover)
-            let col = UIStackView()
-            col.axis = .vertical
-            col.alignment = .leading
-            col.spacing = 3
-            let name = mkLabel(pl.name, size: 16, color: .inkStrong)
-            name.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            col.addArrangedSubview(name)
-            col.addArrangedSubview(mkLabel("\(pl.count) 首", size: 12, color: .sub))
-            st.addArrangedSubview(col)
-            let chev = mkLabel("›", size: 22, color: .faint)
-            chev.widthAnchor.constraint(equalToConstant: 14).isActive = true
-            st.addArrangedSubview(chev)
-        }
-        return card
     }
 
     private func syncBodianFavs() {
@@ -1305,12 +1236,42 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         }
         if bodianSynced { return }
         bodianSynced = true
-        Task {
-            guard let songs = try? await BodianAPI.likedSongs(), !songs.isEmpty else { return }
+        Task { [weak self] in
+            guard let songs = try? await BodianAPI.likedSongs(), !songs.isEmpty else {
+                // 失败或为空时允许下次进入页面重试
+                await MainActor.run { self?.bodianSynced = false }
+                return
+            }
             await MainActor.run {
                 Store.shared.mergeFavorites(songs)
-                if self.curTab == .mine && self.sub == nil {
-                    self.showMineRoot()
+            }
+        }
+    }
+
+    /// 拉取网易云账号「喜欢的音乐」合并进本地收藏；60 秒内不重复请求，失败下轮可重试
+    private func syncNeteaseFavs(force: Bool = false) {
+        let store = Store.shared
+        guard store.neteaseLoggedIn else { return }
+        if neteaseFavSyncing { return }
+        if !force && Date().timeIntervalSince(neteaseFavSyncedAt) < 60 { return }
+        neteaseFavSyncing = true
+        let cookie = store.state.cookie
+        var uid = store.state.profile?.userId ?? ""
+        Task { [weak self] in
+            if uid.isEmpty, let p = await NeteaseAPI.account(cookie: cookie) {
+                uid = p.userId
+            }
+            guard !uid.isEmpty else {
+                await MainActor.run { self?.neteaseFavSyncing = false }
+                return
+            }
+            let songs = await NeteaseAPI.likedSongs(uid: uid, cookie: cookie)
+            await MainActor.run {
+                guard let self = self else { return }
+                self.neteaseFavSyncing = false
+                self.neteaseFavSyncedAt = Date()
+                if !songs.isEmpty {
+                    Store.shared.mergeFavorites(songs)
                 }
             }
         }
@@ -1321,6 +1282,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         sub = .favorites
         gen += 1
         refreshChrome()
+        syncNeteaseFavs()
         let list = dedupeSongs(Store.shared.state.favorites)
         if list.isEmpty {
             showMessage("还没有收藏的歌曲\n在歌曲右侧点 ♡ 就能收藏")
@@ -1360,34 +1322,6 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         }
     }
 
-    private func openPlaylist(id: String, name: String) {
-        curTab = .mine
-        sub = .playlist(id: id, name: name)
-        refreshChrome()
-        let g = nextGen()
-        showLoading("正在加载歌单…")
-        Task {
-            do {
-                let r = try await NeteaseAPI.playlistSongs(id: id)
-                await MainActor.run {
-                    guard g == self.gen, self.curTab == .mine, self.sub == .playlist(id: id, name: name) else { return }
-                    if r.songs.isEmpty {
-                        self.showMessage("歌单是空的")
-                    } else {
-                        self.renderSongList(r.songs, header: "\(name) · \(r.songs.count) 首",
-                                            options: SongRowView.Options(showDownload: true, showFav: true),
-                                            filterable: true)
-                    }
-                }
-            } catch {
-                await MainActor.run {
-                    guard g == self.gen, self.curTab == .mine else { return }
-                    self.showMessage("歌单加载失败")
-                }
-            }
-        }
-    }
-
     // MARK: song list
 
     private func renderSongList(_ input: [Song], header: String, options: SongRowView.Options,
@@ -1415,6 +1349,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         rowsStack.alignment = .fill
 
         func fillRows(_ rows: [Song]) {
+            songRows = []
             for v in rowsStack.arrangedSubviews {
                 rowsStack.removeArrangedSubview(v)
                 v.removeFromSuperview()
@@ -1433,7 +1368,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
         if filterable && list.count > 10 {
             let f = UITextField()
-            f.placeholder = "在歌单里搜索歌曲"
+            f.placeholder = "搜索收藏的歌曲"
             f.font = .systemFont(ofSize: 14)
             f.textColor = .ink
             f.backgroundColor = UIColor(hex: 0xFFFFFF, alpha: 0.96)
@@ -1488,6 +1423,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         if favMenu {
             row.onMore = { [weak self] in self?.showSongMenu(song) }
         }
+        songRows.append(row)
         return cardWrap(row, height: 76)
     }
 

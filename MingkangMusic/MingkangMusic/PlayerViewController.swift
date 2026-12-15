@@ -195,7 +195,7 @@ final class GradientView: UIView {
 }
 
 final class LyricLabel: TapLabel {
-    var insets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+    var insets = UIEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
     /// 文字四周额外放宽一点可点范围，避免短句点不中
     private let tapSlopX: CGFloat = 6
     private let tapSlopY: CGFloat = 3
@@ -475,7 +475,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             lyricStack.topAnchor.constraint(equalTo: lyricScroll.contentLayoutGuide.topAnchor),
             lyricStack.bottomAnchor.constraint(equalTo: lyricScroll.contentLayoutGuide.bottomAnchor),
             lyricStack.centerXAnchor.constraint(equalTo: lyricScroll.frameLayoutGuide.centerXAnchor),
-            lyricStack.widthAnchor.constraint(equalTo: lyricScroll.frameLayoutGuide.widthAnchor, constant: -20),
+            lyricStack.widthAnchor.constraint(equalTo: lyricScroll.frameLayoutGuide.widthAnchor, constant: -12),
         ])
         lyricScroll.delegate = self
         lyricScroll.contentInsetAdjustmentBehavior = .never
@@ -721,15 +721,17 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         let symbol = playing ? "pause.fill" : "play.fill"
         playIcon.setSymbol(symbol, pointSize: 26, weight: .bold, tint: .ink, animated: stateChanged)
         if stateChanged {
+            // 双圈涟漪：内圈快、外圈慢，叠加按钮阴影先鼓后落的脉冲，切换更细腻
             pulsePlayRing()
+            pulsePlayRing(delay: 0.12, to: 1.30, startAlpha: 0.3, duration: 0.58)
             animatePlayGlow(playing: playing)
             Haptic.light()
         } else if isFirst {
             // 首次进入直接落位，避免一打开就播一段动画
             playButton.layer.removeAnimation(forKey: "glowOpacity")
             playButton.layer.removeAnimation(forKey: "glowRadius")
-            playButton.layer.shadowOpacity = playing ? 0.45 : 0.2
-            playButton.layer.shadowRadius = playing ? 20 : 14
+            playButton.layer.shadowOpacity = playing ? 0.46 : 0.18
+            playButton.layer.shadowRadius = playing ? 22 : 12
         }
         lastPlayingState = playing
         // 播放时封面弹起、暂停时收缩，用弹簧动画更有液态感
@@ -747,43 +749,55 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         if let song = song { refreshFav(song) }
     }
 
-    /// 播放 / 暂停状态切换时，主按钮外圈扩散一圈柔光
-    private func pulsePlayRing() {
+    /// 播放 / 暂停状态切换时，主按钮外圈扩散柔光圆环（可延迟、可叠第二圈）
+    private func pulsePlayRing(delay: TimeInterval = 0, to scale: CGFloat = 1.46,
+                               startAlpha: CGFloat = 0.55, duration: TimeInterval = 0.64) {
         let side = min(playButton.bounds.width, playButton.bounds.height)
         guard side > 0 else { return }
         let ring = UIView(frame: playButton.bounds)
         ring.isUserInteractionEnabled = false
         ring.backgroundColor = .clear
-        ring.layer.borderWidth = 2
-        ring.layer.borderColor = UIColor.white.withAlphaComponent(0.85).cgColor
+        ring.layer.borderWidth = 1.5
+        ring.layer.borderColor = UIColor.white.withAlphaComponent(0.75).cgColor
         ring.layer.cornerRadius = side / 2
         ring.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        playButton.insertSubview(ring, at: 0)
-        ring.alpha = 0.5
+        ring.alpha = 0
         ring.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
-        UIView.animate(withDuration: 0.55, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
-            ring.transform = CGAffineTransform(scaleX: 1.4, y: 1.4)
-            ring.alpha = 0
-        } completion: { _ in
-            ring.removeFromSuperview()
+        playButton.insertSubview(ring, at: 0)
+        let fire = { [weak ring] in
+            guard let ring = ring else { return }
+            ring.alpha = startAlpha
+            UIView.animate(withDuration: duration, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                ring.transform = CGAffineTransform(scaleX: scale, y: scale)
+                ring.alpha = 0
+            } completion: { _ in
+                ring.removeFromSuperview()
+            }
+        }
+        if delay > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: fire)
+        } else {
+            fire()
         }
     }
 
     /// 主按钮柔光随播放状态平滑变化（layer 的阴影不会跟着 UIView.animate 动，需要显式补动画）
     private func animatePlayGlow(playing: Bool) {
-        let targetOpacity: Float = playing ? 0.45 : 0.2
-        let targetRadius: CGFloat = playing ? 20 : 14
+        let targetOpacity: Float = playing ? 0.46 : 0.18
+        let targetRadius: CGFloat = playing ? 22 : 12
         let layer = playButton.layer
-        let opacity = CABasicAnimation(keyPath: "shadowOpacity")
-        opacity.fromValue = layer.shadowOpacity
-        opacity.toValue = targetOpacity
-        let radius = CABasicAnimation(keyPath: "shadowRadius")
-        radius.fromValue = layer.shadowRadius
-        radius.toValue = targetRadius
+        let opacity = CAKeyframeAnimation(keyPath: "shadowOpacity")
+        opacity.values = [layer.shadowOpacity, min(0.72, targetOpacity + 0.26), targetOpacity]
+        opacity.keyTimes = [0, 0.3, 1]
+        let radius = CAKeyframeAnimation(keyPath: "shadowRadius")
+        radius.values = [layer.shadowRadius, targetRadius + 12, targetRadius]
+        radius.keyTimes = [0, 0.3, 1]
         for a in [opacity, radius] {
-            a.duration = 0.45
-            a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            a.duration = 0.58
+            a.timingFunction = CAMediaTimingFunction(name: .easeOut)
         }
+        layer.removeAnimation(forKey: "glowOpacity")
+        layer.removeAnimation(forKey: "glowRadius")
         layer.add(opacity, forKey: "glowOpacity")
         layer.add(radius, forKey: "glowRadius")
         layer.shadowOpacity = targetOpacity

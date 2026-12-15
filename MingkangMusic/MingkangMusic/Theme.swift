@@ -192,13 +192,13 @@ final class AnimatedSymbolView: UIImageView {
         image = newImage
         tintColor = tint
         // 新图标略微回弹放大，旧图标缩放旋转着退场
-        transform = CGAffineTransform(scaleX: 0.56, y: 0.56).rotated(by: -0.42)
+        transform = CGAffineTransform(scaleX: 0.6, y: 0.6).rotated(by: -0.28)
         alpha = 0
-        UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.62, initialSpringVelocity: 0.7,
+        UIView.animate(withDuration: 0.46, delay: 0, usingSpringWithDamping: 0.56, initialSpringVelocity: 0.9,
                        options: [.allowUserInteraction, .beginFromCurrentState]) {
             self.transform = .identity
             self.alpha = 1
-            old.transform = CGAffineTransform(scaleX: 0.56, y: 0.56).rotated(by: 0.42)
+            old.transform = CGAffineTransform(scaleX: 0.6, y: 0.6).rotated(by: 0.28)
             old.alpha = 0
         } completion: { _ in
             old.removeFromSuperview()
@@ -340,5 +340,6 @@ enum Toast {
 
 extension Notification.Name {
     static let libraryChanged = Notification.Name("mk.libraryChanged")   // downloads / favorites / recent / login
+    static let favoritesChanged = Notification.Name("mk.favoritesChanged") // 收藏增删（本地 / 云端同步）
     static let playerState = Notification.Name("mk.playerState")         // play/pause/track
 }

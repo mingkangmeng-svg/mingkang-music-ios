@@ -162,6 +162,29 @@ enum NeteaseAPI {
         return res.json.int("code") == 200
     }
 
+    /// 登录账号「喜欢的音乐」全部歌曲：先取 id 列表，再分批补全歌曲详情（单批 50 首）。
+    static func likedSongs(uid: String, cookie: String) async -> [Song] {
+        guard !uid.isEmpty, !cookie.isEmpty else { return [] }
+        guard let res = try? await Weapi.post("/weapi/song/like/get", ["uid": uid], cookie: cookie) else { return [] }
+        let raw = res.json["ids"] as? [Any] ?? []
+        let ids = raw.compactMap { item -> String? in
+            if let n = item as? NSNumber { return n.stringValue }
+            if let s = item as? String, !s.isEmpty { return s }
+            return nil
+        }
+        guard !ids.isEmpty else { return [] }
+        var out: [Song] = []
+        var idx = 0
+        while idx < ids.count {
+            let chunk = Array(ids[idx..<min(idx + 50, ids.count)])
+            if let songs = try? await songDetail(ids: chunk) {
+                out.append(contentsOf: songs)
+            }
+            idx += 50
+        }
+        return out
+    }
+
     static func userPlaylists(uid: String, cookie: String) async throws -> [PlaylistInfo] {
         let res = try await Weapi.post("/weapi/user/playlist",
                                        ["uid": uid, "limit": 100, "offset": 0, "includeVideo": true], cookie: cookie)

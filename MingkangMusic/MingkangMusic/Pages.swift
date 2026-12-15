@@ -130,7 +130,7 @@ class BasePageViewController: UIViewController {
             stack.centerXAnchor.constraint(equalTo: scrollView.frameLayoutGuide.centerXAnchor),
             stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
         ])
-        topConstraint = stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 34)
+        topConstraint = stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 26)
         topConstraint.isActive = true
         widthConstraint = stack.widthAnchor.constraint(equalToConstant: 340)
         widthConstraint.isActive = true
@@ -166,8 +166,8 @@ class BasePageViewController: UIViewController {
         let safeBottom = view.safeAreaInsets.bottom
         let w = view.bounds.width
         widthConstraint.constant = landscape ? min(w - 32, 760) : max(100, w - 44)
-        // 返回按钮整体往上提一点，贴近状态栏
-        topConstraint.constant = landscape ? max(18, safeTop + 2) : max(20, safeTop + 2)
+        // 返回按钮与整体内容再往上提，更贴近状态栏
+        topConstraint.constant = landscape ? max(8, safeTop - 6) : max(12, safeTop - 6)
         scrollView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: safeBottom + 24, right: 0)
         scrollView.verticalScrollIndicatorInsets.bottom = safeBottom
     }
@@ -192,13 +192,13 @@ class BasePageViewController: UIViewController {
         let t = mkLabel(title, size: 32, weight: .bold, color: .ink)
         t.heightAnchor.constraint(equalToConstant: 40).isActive = true
         stack.addArrangedSubview(t)
-        stack.setCustomSpacing(14, after: holder)
+        stack.setCustomSpacing(8, after: holder)
         if !sub.isEmpty {
             let s = mkLabel(sub, size: 13, color: .sub, lines: 0)
             stack.addArrangedSubview(s)
-            stack.setCustomSpacing(7, after: t)
+            stack.setCustomSpacing(4, after: t)
         }
-        stack.setCustomSpacing(8, after: stack.arrangedSubviews.last!)
+        stack.setCustomSpacing(4, after: stack.arrangedSubviews.last!)
     }
 
     func clearStack() {

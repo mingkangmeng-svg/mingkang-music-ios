@@ -478,10 +478,11 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    func refreshFav() {
+    func refreshFav(animated: Bool = true) {
         let on = Store.shared.isFav(song)
         favButton.setTitle(on ? "♥" : "♡", for: .normal)
         favButton.setTitleColor(on ? .accent : .faint, for: .normal)
+        guard animated else { return }
         let a = CAKeyframeAnimation(keyPath: "transform.scale")
         a.values = on ? [1, 1.38, 0.88, 1.1, 1] : [1, 0.82, 1.06, 1]
         a.keyTimes = on ? [0, 0.25, 0.5, 0.75, 1] : [0, 0.4, 0.75, 1]
