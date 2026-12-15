@@ -256,6 +256,8 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
     private let moreButton = UIButton(type: .custom)
     private let chevLabel = UILabel()
     private(set) var downloadState: DownloadState = .normal
+    private var coverLoaded = false
+    var hasLoadedCover: Bool { coverLoaded }
 
     init(song: Song, options: Options = Options()) {
         self.song = song
@@ -335,7 +337,6 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
         addGestureRecognizer(swipe)
 
         setDownloadState(Store.shared.isDownloaded(song) ? .done : .normal)
-        Services.loadCover(for: song, into: cover, size: 120)
         NotificationCenter.default.addObserver(self, selector: #selector(playerStateChanged), name: .playerState, object: nil)
         refreshPlayingState()
     }
@@ -492,6 +493,13 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
 
     func refreshDownload() {
         if Store.shared.isDownloaded(song) { setDownloadState(.done) }
+    }
+
+    /// 封面延迟到即将进入可视区域时再加载，长列表首屏不再一次性解码 / 请求几十张图
+    func loadCoverIfNeeded() {
+        guard !coverLoaded else { return }
+        coverLoaded = true
+        Services.loadCover(for: song, into: cover, size: 120)
     }
 }
 
@@ -1117,6 +1125,8 @@ final class TabBarView: UIView, UIGestureRecognizerDelegate {
         indicator.layer.cornerRadius = f.height / 2
         lensGlass.frame = indicator.bounds
         lensGlass.layer.cornerRadius = indicator.layer.cornerRadius
+        indicator.layer.shadowPath = UIBezierPath(roundedRect: indicator.bounds,
+                                                  cornerRadius: indicator.layer.cornerRadius).cgPath
     }
 
     // MARK: drag
@@ -1150,6 +1160,8 @@ final class TabBarView: UIView, UIGestureRecognizerDelegate {
                 f.origin.x = x - f.width / 2
             }
             indicator.frame = f
+            indicator.layer.shadowPath = UIBezierPath(roundedRect: indicator.bounds,
+                                                      cornerRadius: indicator.layer.cornerRadius).cgPath
         case .ended, .cancelled:
             dragging = false
             let idx: Int

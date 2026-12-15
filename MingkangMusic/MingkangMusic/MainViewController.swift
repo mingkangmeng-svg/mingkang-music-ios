@@ -236,6 +236,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     private var neteaseFavSyncing = false
     private var neteaseFavSyncedAt = Date.distantPast
     private var songRows: [SongRowView] = []
+    private var rowFillToken = 0
     private var edgePan: UIScreenEdgePanGestureRecognizer!
 
     // MARK: lifecycle
@@ -724,7 +725,14 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         refreshChrome()
         switch t {
         case .home:
-            loadDaily()
+            if let cache = dailyCache, !cache.isEmpty {
+                renderSongList(cache, header: "每日推荐 · \(cache.count) 首",
+                               options: SongRowView.Options(showDownload: false, showFav: true),
+                               dailyBanner: true)
+                loadDaily(silent: true)
+            } else {
+                loadDaily()
+            }
         case .search:
             showSearchHome()
         case .mine:
@@ -936,9 +944,9 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
     // MARK: home
 
-    private func loadDaily() {
+    private func loadDaily(silent: Bool = false) {
         let g = nextGen()
-        showLoading("正在加载每日推荐…")
+        if !silent { showLoading("正在加载每日推荐…") }
         Task {
             var list: [Song] = []
             let store = Store.shared
@@ -948,6 +956,13 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             list += (try? await BodianAPI.recommend()) ?? []
             await MainActor.run {
                 guard g == self.gen, self.curTab == .home, self.sub == nil else { return }
+                if silent {
+                    // 后台静默刷新：内容没变就不重建列表，保持滚动位置和流畅度
+                    if list.isEmpty { return }
+                    let oldKeys = self.dailyCache?.map { $0.key } ?? []
+                    let newKeys = list.map { $0.key }
+                    if oldKeys == newKeys { return }
+                }
                 if list.isEmpty {
                     let locals = Store.shared.scanLocalSongs()
                     if !locals.isEmpty {
@@ -1349,7 +1364,10 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         rowsStack.alignment = .fill
 
         func fillRows(_ rows: [Song]) {
+            rowFillToken += 1
+            let token = rowFillToken
             songRows = []
+            ImageLoader.shared.suppressFade = false
             for v in rowsStack.arrangedSubviews {
                 rowsStack.removeArrangedSubview(v)
                 v.removeFromSuperview()
@@ -1361,9 +1379,22 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
                 rowsStack.addArrangedSubview(l)
                 return
             }
-            for (i, s) in rows.enumerated() {
-                rowsStack.addArrangedSubview(self.makeSongCard(s, queue: rows, index: i, options: options, favMenu: favMenu))
+            // 分批构建行：每批 8 行，先让首屏出现，其余在下一轮 runloop 补齐，
+            // 避免长列表一次性建卡造成掉帧 / 卡住滚动。
+            func addBatch(_ start: Int) {
+                guard token == self.rowFillToken, rowsStack.superview != nil else { return }
+                let end = min(start + 8, rows.count)
+                for i in start..<end {
+                    rowsStack.addArrangedSubview(self.makeSongCard(rows[i], queue: rows, index: i, options: options, favMenu: favMenu))
+                }
+                if end < rows.count {
+                    DispatchQueue.main.async { addBatch(end) }
+                } else {
+                    self.scrollView.layoutIfNeeded()
+                    self.loadVisibleCovers()
+                }
             }
+            addBatch(0)
         }
 
         if filterable && list.count > 10 {
@@ -1520,7 +1551,46 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
     // MARK: scroll
 
+    /// 只给即将进入可视区域（上下各多预加载一屏左右）的行加载封面
+    private func loadVisibleCovers() {
+        guard !songRows.isEmpty else { return }
+        let visible = scrollView.bounds.insetBy(dx: 0, dy: -360)
+        for row in songRows where !row.hasLoadedCover {
+            guard let card = row.superview else { continue }
+            let r = card.convert(card.bounds, to: scrollView)
+            if r.maxY >= visible.minY && r.minY <= visible.maxY {
+                row.loadCoverIfNeeded()
+            }
+        }
+    }
+
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        guard scrollView === self.scrollView else { return }
         searchField.resignFirstResponder()
+        ImageLoader.shared.suppressFade = true
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard scrollView === self.scrollView else { return }
+        loadVisibleCovers()
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        guard scrollView === self.scrollView else { return }
+        if !decelerate {
+            ImageLoader.shared.suppressFade = false
+            loadVisibleCovers()
+        }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        guard scrollView === self.scrollView else { return }
+        ImageLoader.shared.suppressFade = false
+        loadVisibleCovers()
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        guard scrollView === self.scrollView else { return }
+        ImageLoader.shared.suppressFade = false
     }
 }

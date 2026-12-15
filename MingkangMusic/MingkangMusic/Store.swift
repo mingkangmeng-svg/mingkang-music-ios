@@ -87,6 +87,8 @@ final class Store {
 
     private var localIndex: [String: Song] = [:]
     private(set) var localStems: Set<String> = []
+    /// 收藏 key 集合：列表每次渲染都会按行查收藏状态，用集合避免 O(n) 扫描
+    private var favKeySet: Set<String> = []
 
     private init() {
         let fm = FileManager.default
@@ -108,6 +110,7 @@ final class Store {
         }
         repairAudioExtensions()
         loadLocalIndex()
+        rebuildFavKeySet()
         refreshLocalStems()
         save()
     }
@@ -165,15 +168,28 @@ final class Store {
 
     // MARK: favorites / recent
 
+    private func favKey(_ song: Song) -> String { "\(song.source):\(song.id)" }
+
+    private func rebuildFavKeySet() {
+        favKeySet = Set(state.favorites.map { favKey($0) })
+    }
+
     func isFav(_ song: Song) -> Bool {
-        state.favorites.contains { $0.source == song.source && $0.id == song.id }
+        favKeySet.contains(favKey(song))
     }
 
     @discardableResult
     func setFavorite(_ song: Song, on: Bool) -> Bool {
-        var list = state.favorites.filter { !($0.source == song.source && $0.id == song.id) }
-        if on { list.insert(song, at: 0) }
-        state.favorites = list
+        let key = favKey(song)
+        if on {
+            if !state.favorites.contains(where: { $0.source == song.source && $0.id == song.id }) {
+                state.favorites.insert(song, at: 0)
+            }
+            favKeySet.insert(key)
+        } else {
+            state.favorites.removeAll { $0.source == song.source && $0.id == song.id }
+            favKeySet.remove(key)
+        }
         save()
         postOnMain(.libraryChanged)
         postOnMain(.favoritesChanged)
@@ -191,8 +207,10 @@ final class Store {
     func mergeFavorites(_ songs: [Song]) {
         var changed = false
         for s in songs {
-            if !state.favorites.contains(where: { $0.source == s.source && $0.id == s.id }) {
+            let k = favKey(s)
+            if !favKeySet.contains(k) {
                 state.favorites.append(s)
+                favKeySet.insert(k)
                 changed = true
             }
         }

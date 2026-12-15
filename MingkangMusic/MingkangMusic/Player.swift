@@ -652,6 +652,8 @@ final class Player {
             let mid = (lo + hi) / 2
             if Double(nowLyricLines[mid].ms) <= ms { idx = mid; lo = mid + 1 } else { hi = mid - 1 }
         }
+        // 锁屏 / AirPlay 同样只显示原词，跳过同时间戳的翻译行
+        while idx > 0 && nowLyricLines[idx].isTranslation { idx -= 1 }
         let text = idx >= 0 ? nowLyricLines[idx].text : ""
         if !force && text == nowLyricText { return }
         nowLyricText = text

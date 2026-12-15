@@ -990,20 +990,33 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             let mid = (lo + hi) / 2
             if Double(lyrics[mid].ms) <= ms { idx = mid; lo = mid + 1 } else { hi = mid - 1 }
         }
+        // 同时间戳的翻译行排在原词后面：命中翻译时回退到原词，光标只追踪原词
+        while idx > 0 && lyrics[idx].isTranslation { idx -= 1 }
         if idx == lyricIndex { return }
         lyricIndex = idx
         let stamp = (idx >= 0 && idx < lyrics.count) ? lyrics[idx].ms : -1
         let apply = {
             for (i, l) in self.lyricLabels.enumerated() {
-                let same = stamp >= 0 && i < self.lyrics.count && self.lyrics[i].ms == stamp
-                let on = i == idx || same
-                l.alpha = on ? 1 : CGFloat(max(0.28, 0.58 - 0.07 * Double(abs(i - idx))))
-                l.transform = on ? .identity : CGAffineTransform(scaleX: 0.92, y: 0.92)
-                // 当前行加一点白色柔光，歌词层次更清楚
-                l.layer.shadowColor = UIColor.white.cgColor
-                l.layer.shadowOpacity = on ? 0.26 : 0
-                l.layer.shadowRadius = on ? 7 : 0
-                l.layer.shadowOffset = .zero
+                guard i < self.lyrics.count else { continue }
+                let isTrans = self.lyrics[i].isTranslation
+                let on = i == idx
+                let dist = abs(i - idx)
+                if isTrans {
+                    // 翻译行只做当前句的附属说明：不放大、不加光晕、不抢滚动焦点
+                    let sameGroup = stamp >= 0 && self.lyrics[i].ms == stamp
+                    l.alpha = sameGroup ? 0.58 : CGFloat(max(0.24, 0.42 - 0.05 * Double(dist)))
+                    l.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+                    l.layer.shadowOpacity = 0
+                    l.layer.shadowRadius = 0
+                } else {
+                    l.alpha = on ? 1 : CGFloat(max(0.28, 0.58 - 0.07 * Double(dist)))
+                    l.transform = on ? .identity : CGAffineTransform(scaleX: 0.92, y: 0.92)
+                    // 当前行加一点白色柔光，歌词层次更清楚
+                    l.layer.shadowColor = UIColor.white.cgColor
+                    l.layer.shadowOpacity = on ? 0.26 : 0
+                    l.layer.shadowRadius = on ? 7 : 0
+                    l.layer.shadowOffset = .zero
+                }
             }
         }
         if lyricPage.isHidden || view.window == nil {

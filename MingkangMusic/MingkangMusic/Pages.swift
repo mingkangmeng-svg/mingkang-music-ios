@@ -114,6 +114,8 @@ class BasePageViewController: UIViewController {
         scrollView.alwaysBounceVertical = true
         scrollView.showsVerticalScrollIndicator = false
         scrollView.backgroundColor = .clear
+        // 自己按安全区绝对定位，避免系统再叠加一次顶部安全区导致内容整体偏低
+        scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(scrollView)
 
@@ -166,8 +168,8 @@ class BasePageViewController: UIViewController {
         let safeBottom = view.safeAreaInsets.bottom
         let w = view.bounds.width
         widthConstraint.constant = landscape ? min(w - 32, 760) : max(100, w - 44)
-        // 返回按钮与整体内容再往上提，更贴近状态栏
-        topConstraint.constant = landscape ? max(8, safeTop - 6) : max(12, safeTop - 6)
+        // 与首页标题栏（热歌榜返回按钮）保持同一高度：back 顶部 = max(safeTop, 22/10) + 10
+        topConstraint.constant = max(safeTop, landscape ? 10 : 22) + 10
         scrollView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: safeBottom + 24, right: 0)
         scrollView.verticalScrollIndicatorInsets.bottom = safeBottom
     }

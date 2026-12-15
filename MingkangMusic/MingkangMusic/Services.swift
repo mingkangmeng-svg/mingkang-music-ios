@@ -16,6 +16,8 @@ final class ImageLoader {
     static let shared = ImageLoader()
     private let cache = NSCache<NSString, UIImage>()
     private let session: URLSession
+    /// 列表快速滚动时关闭封面淡入，避免大量 UIView.transition 叠加掉帧
+    var suppressFade = false
 
     private init() {
         let cfg = URLSessionConfiguration.default
@@ -89,7 +91,7 @@ final class ImageLoader {
 
     /// 新封面出现时做一下淡入，减少列表 / 播放页换图时的突兀感。
     private func applyImage(_ image: UIImage, to view: UIImageView, fade: Bool) {
-        guard fade, view.window != nil, UIView.areAnimationsEnabled else {
+        guard fade, !suppressFade, view.window != nil, UIView.areAnimationsEnabled else {
             view.image = image
             return
         }
@@ -141,12 +143,30 @@ final class ImageLoader {
 struct LyricLine {
     let ms: Int
     let text: String
+    /// 同一时间戳下的翻译行（不参与当前行高亮与滚动定位）
+    var isTranslation: Bool = false
+}
+
+/// 字符更偏中文（汉字 / 假名 / 谚文）还是拉丁字母
+private func lyricLineScript(_ text: String) -> (cjk: Int, latin: Int) {
+    var cjk = 0, latin = 0
+    for scalar in text.unicodeScalars {
+        let v = scalar.value
+        if (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v)
+            || (0x3040...0x30FF).contains(v) || (0xAC00...0xD7AF).contains(v) {
+            cjk += 1
+        } else if (0x41...0x5A).contains(v) || (0x61...0x7A).contains(v) {
+            latin += 1
+        }
+    }
+    return (cjk, latin)
 }
 
 func parseLrc(_ text: String) -> [LyricLine] {
-    var out: [LyricLine] = []
+    var raw: [(ms: Int, text: String, order: Int)] = []
     let pattern = "\\[(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?\\]"
     guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+    var order = 0
     for rawLine in text.components(separatedBy: .newlines) {
         let ns = rawLine as NSString
         let range = NSRange(location: 0, length: ns.length)
@@ -164,10 +184,71 @@ func parseLrc(_ text: String) -> [LyricLine] {
                 let padded = String((f + "000").prefix(3))
                 fracMs = Int(padded) ?? 0
             }
-            out.append(LyricLine(ms: min * 60000 + sec * 1000 + fracMs, text: content))
+            raw.append((min * 60000 + sec * 1000 + fracMs, content, order))
+            order += 1
         }
     }
-    return out.sorted { $0.ms < $1.ms }
+    // 稳定排序：同一时间戳下保持原文件顺序（原词在前、翻译在后）
+    raw.sort { $0.ms != $1.ms ? $0.ms < $1.ms : $0.order < $1.order }
+    if raw.isEmpty { return [] }
+
+    // 按时间戳分组，识别双语歌词：一组多行时，与整首歌主语言一致的那行是原词，其余是翻译
+    var groups: [[(ms: Int, text: String, order: Int)]] = []
+    for item in raw {
+        var merge = false
+        if let last = groups.last, let first = last.first {
+            if first.ms == item.ms {
+                merge = true
+            } else {
+                // 极少数歌词源翻译行时间戳差几十毫秒：中英文字符集不同且时间很近也归为一组
+                let d = abs(item.ms - first.ms)
+                if d > 0 && d <= 60 {
+                    let a = lyricLineScript(first.text), b = lyricLineScript(item.text)
+                    let aCJK = a.cjk > a.latin, bCJK = b.cjk > b.latin
+                    if aCJK != bCJK { merge = true }
+                }
+            }
+        }
+        if merge {
+            var last = groups.removeLast()
+            last.append(item)
+            groups.append(last)
+        } else {
+            groups.append([item])
+        }
+    }
+    var cjkFirst = 0, latinFirst = 0
+    for g in groups {
+        let head = g[0].text
+        let sc = lyricLineScript(head)
+        if sc.cjk > sc.latin { cjkFirst += 1 } else if sc.latin > 0 { latinFirst += 1 }
+    }
+    let preferCJK = cjkFirst >= latinFirst && cjkFirst > 0
+
+    var out: [LyricLine] = []
+    out.reserveCapacity(raw.count)
+    for g in groups {
+        if g.count == 1 {
+            out.append(LyricLine(ms: g[0].ms, text: g[0].text))
+            continue
+        }
+        // 选出原词：优先与整首歌主语言一致的那一行，否则取组内第一行
+        var mainIdx = 0
+        if preferCJK {
+            if let i = g.firstIndex(where: { let s = lyricLineScript($0.text); return s.cjk > s.latin }) {
+                mainIdx = i
+            }
+        } else {
+            if let i = g.firstIndex(where: { let s = lyricLineScript($0.text); return s.cjk <= s.latin && s.latin > 0 }) {
+                mainIdx = i
+            }
+        }
+        out.append(LyricLine(ms: g[mainIdx].ms, text: g[mainIdx].text))
+        for (i, item) in g.enumerated() where i != mainIdx {
+            out.append(LyricLine(ms: item.ms, text: item.text, isTranslation: true))
+        }
+    }
+    return out
 }
 
 // MARK: - Source resolution
