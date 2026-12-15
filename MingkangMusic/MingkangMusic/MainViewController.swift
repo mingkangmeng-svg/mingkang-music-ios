@@ -263,7 +263,9 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
                 return
             }
             let vc = PlayerViewController()
-            vc.modalPresentationStyle = .fullScreen
+            // overFullScreen：下面的首页保留在层级里，侧滑返回时才能看到首页从后面浮上来
+            vc.modalPresentationStyle = .overFullScreen
+            vc.onClosed = { [weak self] in self?.miniPlayer.refresh() }
             self?.present(vc, animated: true)
         }
         miniPlayer.onPlay = { [weak self] in

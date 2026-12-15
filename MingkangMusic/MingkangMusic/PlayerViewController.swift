@@ -274,6 +274,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     /// 用户手动滑动歌词时暂停自动跟随，松手几秒后再平滑回到当前行
     private var lyricAutoScrollPaused = false
     private var lyricResumeWork: DispatchWorkItem?
+    private var edgeBack: UIScreenEdgePanGestureRecognizer!
+    /// 播放页关闭后回调（刷新首页迷你播放器等）
+    var onClosed: (() -> Void)?
 
     /// 歌词字体：圆体 + 半粗，比原来的粗黑体柔和；中文自动回落到苹方
     private static let lyricFont: UIFont = {
@@ -355,6 +358,11 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         let swipeR = UISwipeGestureRecognizer(target: self, action: #selector(swipedRight))
         swipeR.direction = .right
         view.addGestureRecognizer(swipeR)
+        // 左边缘右滑 = 返回首页（跟手）；普通右滑仍是歌词页回封面页
+        edgeBack = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(edgeBackPanned(_:)))
+        edgeBack.edges = .left
+        view.addGestureRecognizer(edgeBack)
+        swipeR.require(toFail: edgeBack)
 
         view.addSubview(dots)
 
@@ -833,10 +841,20 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             }
         case .ended, .cancelled:
             let dy = translation.y
-            if dy > 120 && g.state == .ended {
-                view.transform = .identity
-                view.alpha = 1
-                close()
+            let vy = g.velocity(in: view).y
+            if (dy > 120 || vy > 900) && g.state == .ended {
+                // 顺着手势继续滑出屏幕再关闭，不再先弹回原位导致闪一下
+                let h = view.bounds.height
+                UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseIn], animations: {
+                    self.view.transform = CGAffineTransform(translationX: 0, y: h)
+                    self.view.alpha = 0.6
+                }, completion: { _ in
+                    self.dismiss(animated: false) {
+                        self.view.transform = .identity
+                        self.view.alpha = 1
+                        self.onClosed?()
+                    }
+                })
             } else {
                 UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut]) {
                     self.view.transform = .identity
@@ -856,7 +874,59 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     }
 
     private func close() {
-        dismiss(animated: true)
+        dismiss(animated: true) { [weak self] in self?.onClosed?() }
+    }
+
+    /// 左边缘右滑返回：播放页整体跟手右移并出现圆角，下面的首页同时从缩小、变暗恢复；
+    /// 松手超过 1/3 宽度或速度够快就滑出关闭，否则弹回。
+    @objc private func edgeBackPanned(_ g: UIScreenEdgePanGestureRecognizer) {
+        let w = max(1, view.bounds.width)
+        let tx = max(0, g.translation(in: view).x)
+        let p = min(1, tx / w)
+        let back = presentingViewController?.view
+        func apply(_ progress: CGFloat) {
+            view.transform = CGAffineTransform(translationX: w * progress, y: 0)
+            view.layer.cornerRadius = 38 * min(1, progress * 3)
+            let s = 0.93 + 0.07 * progress
+            back?.transform = CGAffineTransform(scaleX: s, y: s)
+            back?.alpha = 0.55 + 0.45 * progress
+        }
+        switch g.state {
+        case .began:
+            view.layer.cornerCurve = .continuous
+            view.layer.masksToBounds = true
+            apply(0)
+        case .changed:
+            apply(p)
+        case .ended, .cancelled:
+            let vx = g.velocity(in: view).x
+            if g.state == .ended && (p > 0.33 || vx > 650) {
+                UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseOut], animations: {
+                    apply(1)
+                }, completion: { _ in
+                    self.dismiss(animated: false) {
+                        self.view.transform = .identity
+                        self.view.layer.cornerRadius = 0
+                        self.view.layer.masksToBounds = false
+                        back?.transform = .identity
+                        back?.alpha = 1
+                        self.onClosed?()
+                    }
+                })
+            } else {
+                UIView.animate(withDuration: 0.38, delay: 0, usingSpringWithDamping: 0.82, initialSpringVelocity: 0,
+                               options: [.allowUserInteraction], animations: {
+                    apply(0)
+                }, completion: { _ in
+                    self.view.layer.cornerRadius = 0
+                    self.view.layer.masksToBounds = false
+                    back?.transform = .identity
+                    back?.alpha = 1
+                })
+            }
+        default:
+            break
+        }
     }
 }
 
