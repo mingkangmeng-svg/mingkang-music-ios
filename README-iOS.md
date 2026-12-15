@@ -2,11 +2,34 @@
 
 照着安卓版 v1.0.6 的 UI 与操作逻辑写的原生 iOS 工程：Swift + UIKit，纯代码布局（没有 Storyboard/SwiftUI），支持 iPhone 与 iPad、竖屏与横屏。
 
-- 应用名：明康音乐
+- 应用名：我的音乐（`CFBundleDisplayName`，Siri 按这个名字识别 App）
 - Bundle ID：`com.mingkang.music`
-- 版本：1.1.18 (1118)
+- 版本：1.1.19 (1119)
 - 最低系统：iOS 17.0
 - 工程文件：`MingkangMusic.xcodeproj`（用 Xcode 打开，已带共享 Scheme `MingkangMusic`）
+
+## 0.10 Siri 播放与耳机连接建议
+
+新增 `SiriSupport.swift`，用 SiriKit 的媒体意图接入，不需要 Intents 扩展（iOS 14+ 可以在 App 内直接处理）。
+
+**Siri 直接点歌**
+
+- 可以说「使用我的音乐播放 晴天」「用我的音乐播放 周杰伦的歌」这类指令。
+- **Siri 靠 App 显示名识别 App**：`CFBundleDisplayName` 已从「音乐」改成「我的音乐」，所以「使用我的音乐播放 XXX」能被正确路由到本 App（桌面图标下的名字也会随之变成「我的音乐」）。
+- 另在 Info.plist 加了 `INAlternativeAppNames`（别名「明康音乐」「音乐」）。Apple 文档写明别名只对带 Intents 扩展的 App 生效，本工程无扩展，所以真正起保证作用的是显示名，别名只是补充。
+- 流程：`resolveMediaItems` 按歌名 / 歌手并行搜网易云 + 波点，把前几首列给 Siri 选 → `confirm` 回传歌名歌手让 Siri 界面显示 → `handle` 交给 App 真正开播。
+- 优先在最近播放 / 收藏里匹配（离线也能播），匹配不上再联网搜索；歌名对不上时退一步用第一条搜索结果。
+- Info.plist 新增 `INIntentsSupported`（`INPlayMediaIntent`）、`INSupportedMediaCategories`（`INMediaCategoryMusic`）、`NSSiriUsageDescription`。
+- `AppDelegate` 实现 `application(_:handlerFor:)`，并设置 `INMediaUserContext`（资料库数量 = 收藏 + 最近播放），让 Siri 说「播放一些音乐」时把这个 App 算进候选。
+
+**耳机连接时的「继续播放」建议**
+
+- 每次开播都会捐赠一个包含 `INPlayMediaIntent` 的 `INInteraction`，告诉系统「用户在听什么」。
+- 系统据此学习收听习惯，在连上耳机、锁屏、控制中心主动建议「继续用明康音乐播放」。
+
+> 这条建议**没有任何 API 可以直接触发**，只能靠捐赠积累。装上后需要正常播放几次、积累一些记录，系统才会开始给出建议；出现时机完全由系统决定，不保证每次连耳机都弹。
+>
+> 另外：建议本身还需要 Xcode 的 Project Editor 里勾选 Supported Intents 的媒体类别（已通过 Info.plist 等价配置）。若真机上始终不出现，请检查「设置 > 明康音乐 > Siri 与搜索」是否已开启。
 
 ## 0.9 灵动岛点击不打开 App 与收藏按钮
 

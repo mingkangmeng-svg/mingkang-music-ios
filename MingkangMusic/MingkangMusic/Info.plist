@@ -51,6 +51,32 @@
 	<array>
 		<string>audio</string>
 	</array>
+	<!-- Siri / 快捷指令：App 内直接处理媒体意图（iOS 14+），不需要 Intents 扩展 -->
+	<key>INIntentsSupported</key>
+	<array>
+		<string>INPlayMediaIntent</string>
+	</array>
+	<key>INSupportedMediaCategories</key>
+	<array>
+		<string>INMediaCategoryMusic</string>
+	</array>
+	<key>NSSiriUsageDescription</key>
+	<string>用于通过 Siri 播放歌曲、接收播放建议</string>
+	<!-- Siri 识别 App 用的别名。显示名已是「我的音乐」，这里补上用户可能顺口说的其他叫法。
+	     注意：Apple 文档写明别名只对「带 Intents 扩展」的 App 生效，本工程是 App 内直接处理意图，
+	     所以真正保证 Siri 听懂「使用我的音乐播放 XXX」的是上面的 CFBundleDisplayName，这里是锦上添花。
+	     数组最多 3 项。 -->
+	<key>INAlternativeAppNames</key>
+	<array>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>明康音乐</string>
+		</dict>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>音乐</string>
+		</dict>
+	</array>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>

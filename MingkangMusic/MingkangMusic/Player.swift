@@ -535,6 +535,9 @@ final class Player {
 
         activateSession()
         prepareNowPlaying(for: song)
+        // 把「用户在听什么」告诉系统：系统据此学习收听习惯，积累多了就会在连上耳机、
+        // 锁屏、控制中心主动建议「继续用我的音乐播放」。代码无法直接触发这个建议，只能靠捐赠。
+        SiriMediaHandler.donatePlayback(song: song)
         Store.shared.addRecent(song)
         postOnMain(.libraryChanged)
         postState()

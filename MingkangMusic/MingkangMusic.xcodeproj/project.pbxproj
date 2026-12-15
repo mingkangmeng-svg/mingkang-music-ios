@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		846B9F8FC92ED99DAD2DDF5B /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A35E13A2A3939396D58C8CDD /* AppDelegate.swift */; };
+		D1A2B3C4E5F60718293A4B5D /* SiriSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1A2B3C4E5F60718293A4B5C /* SiriSupport.swift */; };
 		7F874FA681F7ECD5D728B2B9 /* BodianAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75C55B33A8DABB46DC57EE96 /* BodianAPI.swift */; };
 		A9A0A014A2108A1D59834796 /* CryptoUtil.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B9ED047D2FDC0E9513F7DD2 /* CryptoUtil.swift */; };
 		7AC3109F6857B38B30624273 /* Downloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4DC5153FC4D531F9DD19120 /* Downloads.swift */; };
@@ -29,6 +30,7 @@
 
 /* Begin PBXFileReference section */
 		A35E13A2A3939396D58C8CDD /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		D1A2B3C4E5F60718293A4B5C /* SiriSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiriSupport.swift; sourceTree = "<group>"; };
 		75C55B33A8DABB46DC57EE96 /* BodianAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BodianAPI.swift; sourceTree = "<group>"; };
 		3B9ED047D2FDC0E9513F7DD2 /* CryptoUtil.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CryptoUtil.swift; sourceTree = "<group>"; };
 		F4DC5153FC4D531F9DD19120 /* Downloads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Downloads.swift; sourceTree = "<group>"; };
@@ -92,6 +94,7 @@
 				12B0AAA6DF94DB00BE328977 /* Player.swift */,
 				7CB164DC20BC733D1EF1BA34 /* PlayerViewController.swift */,
 				946AA4A6A913AEDF639F5F41 /* SceneDelegate.swift */,
+				D1A2B3C4E5F60718293A4B5C /* SiriSupport.swift */,
 				87866D4BFFDF4C98CC656496 /* Services.swift */,
 				FC8F0E63DDDD49316709A10C /* Store.swift */,
 				BDDE7558A6403A54860ADEA3 /* Theme.swift */,
@@ -190,6 +193,7 @@
 				838086257F85A3779D3875E5 /* Theme.swift in Sources */,
 				6E8E88B35EA3C051BF3A861F /* UIComponents.swift in Sources */,
 				F7565810420C93D64AF9008D /* Weapi.swift in Sources */,
+				D1A2B3C4E5F60718293A4B5D /* SiriSupport.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -271,7 +275,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1118;
+				CURRENT_PROJECT_VERSION = 1119;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = MingkangMusic/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -279,7 +283,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.1.18;
+				MARKETING_VERSION = 1.1.19;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mingkang.music;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -295,7 +299,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1118;
+				CURRENT_PROJECT_VERSION = 1119;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = MingkangMusic/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -303,7 +307,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.1.18;
+				MARKETING_VERSION = 1.1.19;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mingkang.music;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
