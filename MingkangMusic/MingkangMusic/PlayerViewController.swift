@@ -241,15 +241,35 @@ final class MarqueeLabel: UIView {
     private var observer: NSObjectProtocol?
 
     var text: String? {
-        didSet { if oldValue != text { label.text = text; setNeedsLayout() } }
+        didSet { if oldValue != text { rebuildText() } }
     }
     var font: UIFont {
         get { label.font }
-        set { label.font = newValue; setNeedsLayout() }
+        set { label.font = newValue; rebuildText() }
     }
     var textColor: UIColor {
         get { label.textColor }
-        set { label.textColor = newValue }
+        set { label.textColor = newValue; rebuildText() }
+    }
+    /// 字距微调：标题略微收紧、歌手略放宽，排版更紧凑精致
+    var tracking: CGFloat = 0 {
+        didSet { if oldValue != tracking { rebuildText() } }
+    }
+
+    private func rebuildText() {
+        guard let t = text, !t.isEmpty else {
+            label.attributedText = nil
+            setNeedsLayout()
+            return
+        }
+        let para = NSMutableParagraphStyle()
+        para.lineBreakMode = .byClipping
+        para.alignment = .left
+        var attrs: [NSAttributedString.Key: Any] = [.kern: tracking, .paragraphStyle: para]
+        if let f = label.font { attrs[.font] = f }
+        if let c = label.textColor { attrs[.foregroundColor] = c }
+        label.attributedText = NSAttributedString(string: t, attributes: attrs)
+        setNeedsLayout()
     }
 
     override init(frame: CGRect) {
@@ -420,12 +440,22 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     /// 播放页关闭后回调（刷新首页迷你播放器等）
     var onClosed: (() -> Void)?
 
-    /// 歌词字体：圆体 + 半粗，比原来的粗黑体柔和；中文自动回落到苹方
-    private static let lyricFont: UIFont = {
-        let base = UIFont.systemFont(ofSize: 19, weight: .semibold)
-        if let d = base.fontDescriptor.withDesign(.rounded) { return UIFont(descriptor: d, size: 19) }
+    /// 圆体字体：数字与英文用 SF Rounded 更有温度，中文自动回落到苹方对应字重
+    private static func roundedFont(_ size: CGFloat, weight: UIFont.Weight, monoDigits: Bool = false) -> UIFont {
+        let base = monoDigits ? UIFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+                              : UIFont.systemFont(ofSize: size, weight: weight)
+        if let d = base.fontDescriptor.withDesign(.rounded) { return UIFont(descriptor: d, size: size) }
         return base
-    }()
+    }
+    /// 播放页整套字体：歌名 / 歌手 / 歌词 / 时间统一圆体，字重与字号拉开层次
+    private static let titleFont = PlayerViewController.roundedFont(22, weight: .bold)
+    private static let artistFont = PlayerViewController.roundedFont(15, weight: .medium)
+    /// 歌词原词：中等字重比粗黑柔和，行距更舒展
+    private static let lyricFont = PlayerViewController.roundedFont(20, weight: .medium)
+    /// 翻译行：小一号、常规字重，作为当前句的附属说明
+    private static let lyricTranslationFont = PlayerViewController.roundedFont(15.5, weight: .regular)
+    private static let timeFont = PlayerViewController.roundedFont(12, weight: .medium, monoDigits: true)
+    private static let emptyLyricFont = PlayerViewController.roundedFont(16, weight: .medium)
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
     override var prefersStatusBarHidden: Bool { false }
@@ -522,15 +552,19 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         dots.onSelect = { [weak self] target in self?.showPage(target) }
         view.addSubview(dots)
 
-        nameLabel.font = .systemFont(ofSize: 22, weight: .bold)
+        nameLabel.font = PlayerViewController.titleFont
         nameLabel.textColor = .white
+        nameLabel.tracking = -0.2
         view.addSubview(nameLabel)
 
-        artistLabel.font = .systemFont(ofSize: 16)
-        artistLabel.textColor = .lyricIdle
+        artistLabel.font = PlayerViewController.artistFont
+        artistLabel.textColor = UIColor.white.withAlphaComponent(0.66)
+        artistLabel.tracking = 0.35
         view.addSubview(artistLabel)
 
-        favButton.titleLabel?.font = .systemFont(ofSize: 30)
+        // 收藏图标改用 SF Symbols，与返回 / 上一首 / 播放 / 下一首图标风格统一
+        favButton.setImage(symbolImage("heart", pointSize: 23, weight: .semibold), for: .normal)
+        favButton.tintColor = UIColor(white: 1, alpha: 0.55)
         favButton.addAction(UIAction { [weak self] _ in self?.toggleFav() }, for: .touchUpInside)
         view.addSubview(favButton)
 
@@ -551,8 +585,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         view.addSubview(seek)
 
         for l in [curLabel, allLabel] {
-            l.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-            l.textColor = .lyricIdle
+            l.font = PlayerViewController.timeFont
+            l.textColor = UIColor.white.withAlphaComponent(0.62)
             l.text = "0:00"
             view.addSubview(l)
         }
@@ -902,8 +936,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
 
     private func refreshFav(_ song: Song) {
         let on = Store.shared.isFav(song)
-        favButton.setTitle(on ? "♥" : "♡", for: .normal)
-        favButton.setTitleColor(on ? .white : UIColor(white: 1, alpha: 0.55), for: .normal)
+        favButton.setImage(symbolImage(on ? "heart.fill" : "heart", pointSize: 23, weight: .semibold), for: .normal)
+        favButton.tintColor = on ? .white : UIColor(white: 1, alpha: 0.55)
     }
 
     private func toggleFav() {
@@ -967,7 +1001,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         if lines.isEmpty {
             let empty = UILabel()
             empty.text = emptyText
-            empty.font = .systemFont(ofSize: 17)
+            empty.font = PlayerViewController.emptyLyricFont
             empty.textColor = .lyricIdle
             empty.textAlignment = .center
             empty.heightAnchor.constraint(equalToConstant: 120).isActive = true
@@ -988,15 +1022,16 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         }
         for (i, line) in lines.enumerated() {
             let l = LyricLabel()
+            let isTrans = line.isTranslation
             let para = NSMutableParagraphStyle()
             para.alignment = .center
-            para.lineHeightMultiple = 1.08
-            para.lineSpacing = 0
+            para.lineHeightMultiple = isTrans ? 1.14 : 1.17
+            para.lineSpacing = isTrans ? 1 : 2
             l.attributedText = NSAttributedString(string: line.text, attributes: [
-                .font: PlayerViewController.lyricFont,
+                .font: isTrans ? PlayerViewController.lyricTranslationFont : PlayerViewController.lyricFont,
                 .foregroundColor: UIColor.white,
                 .paragraphStyle: para,
-                .kern: 0.3,
+                .kern: isTrans ? 0.2 : 0.45,
             ])
             l.textAlignment = .center
             l.numberOfLines = 0
