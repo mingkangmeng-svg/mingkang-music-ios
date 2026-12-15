@@ -137,9 +137,8 @@ enum BodianAPI {
             if !u.isEmpty { return (u, true) }
             throw HTTPError("波点：仅提供试听")
         }
-        if status == 7 || status == -1 {
-            throw HTTPError("波点：这首歌需要登录或额外权限")
-        }
+        // status 7 / -1 以前直接放弃；有些歌这个状态下 audioUrl 仍能取到地址，所以照样试一次
+        let blocked = status == 7 || status == -1
         let st = currentState()
         var lastErr: Error?
         let candidates = preferHigh ? [("mp3", "320kmp3"), ("mp3", "128kmp3")]
@@ -158,6 +157,7 @@ enum BodianAPI {
                 lastErr = e
             }
         }
+        if blocked { throw HTTPError("波点：这首歌暂无版权或需要会员") }
         throw lastErr ?? HTTPError("波点：没有可播放地址")
     }
 

@@ -173,6 +173,22 @@ enum Services {
         return (a.components(separatedBy: sep).first ?? "").trimmingCharacters(in: .whitespaces).lowercased()
     }
 
+    /// 只有试听片段的歌曲 key，播放时提示用户（版权限制，不是 bug）
+    static var trialKeys = Set<String>()
+
+    /// 同一首歌在波点常有多个版本（不同专辑 / 现场版）：版权状态不同，换一个版本往往能完整播放。
+    private static func bodianAlternative(for song: Song, preferHigh: Bool) async -> String? {
+        guard let list = try? await BodianAPI.search(song.name + " " + song.artist, limit: 20) else { return nil }
+        let target = normTitle(song.name)
+        let artist = firstArtist(song.artist)
+        for c in list where c.id != song.id && normTitle(c.name) == target {
+            if !artist.isEmpty && !c.artist.lowercased().contains(artist) { continue }
+            if song.duration > 0 && c.duration > 0 && abs(c.duration - song.duration) > 15000 { continue }
+            if let r = try? await BodianAPI.audioUrlInfo(c.id, preferHigh: preferHigh), !r.trial { return r.url }
+        }
+        return nil
+    }
+
     // bodian id -> netease id ("" = none)
     private static var aliasCache: [String: String] = [:]
 
@@ -205,19 +221,21 @@ enum Services {
             // 在无损音质下会拿到几十 MB 的 FLAC，AVPlayer 流式加载就会报「文件过大」。
             var trialUrl: String?
             var bodianError: Error?
+            let high = quality != "standard"
             do {
-                let r = try await BodianAPI.audioUrlInfo(song.id, preferHigh: quality != "standard")
+                let r = try await BodianAPI.audioUrlInfo(song.id, preferHigh: high)
                 if !r.trial { return r.url }
                 trialUrl = r.url
             } catch {
                 bodianError = error
             }
+            if let alt = await bodianAlternative(for: song, preferHigh: high) { return alt }
             // 波点只有试听或取不到地址时，才退到网易云同名歌（音质封顶极高，不取 FLAC）
             if let twin = await neteaseTwin(for: song) {
                 let capped = quality == "lossless" ? "exhigh" : quality
                 return await NeteaseAPI.songUrl(id: twin.id, cookie: Store.shared.state.cookie, level: capped)
             }
-            if let t = trialUrl { return t }
+            if let t = trialUrl { trialKeys.insert(song.key); return t }
             throw bodianError ?? HTTPError("波点：没有可播放地址")
         }
         return await NeteaseAPI.songUrl(id: song.id, cookie: Store.shared.state.cookie, level: quality)

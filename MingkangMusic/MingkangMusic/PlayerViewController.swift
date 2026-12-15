@@ -81,7 +81,7 @@ final class GradientView: UIView {
 }
 
 final class LyricLabel: TapLabel {
-    var insets = UIEdgeInsets(top: 7, left: 10, bottom: 7, right: 10)
+    var insets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
     /// 文字四周额外放宽一点可点范围，避免短句点不中
     private let tapSlopX: CGFloat = 6
     private let tapSlopY: CGFloat = 3
@@ -220,7 +220,9 @@ final class CoverPageView: UIView {
         guard w > 0, h > 0 else { return }
         let side = max(60, min(w - horizontalInset * 2, h - 8))
         let size = CGSize(width: side, height: side)
-        wrap.frame = CGRect(x: (w - side) / 2, y: (h - side) / 2, width: side, height: side)
+        // 用 bounds + center：整张封面卡片带有播放/暂停的缩放 transform，直接改 frame 会错位
+        wrap.bounds = CGRect(origin: .zero, size: size)
+        wrap.center = CGPoint(x: w / 2, y: h / 2)
         let radius = side * 0.075
         wrap.layer.cornerRadius = radius
         imageView.layer.cornerRadius = radius
@@ -272,6 +274,13 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     /// 用户手动滑动歌词时暂停自动跟随，松手几秒后再平滑回到当前行
     private var lyricAutoScrollPaused = false
     private var lyricResumeWork: DispatchWorkItem?
+
+    /// 歌词字体：圆体 + 半粗，比原来的粗黑体柔和；中文自动回落到苹方
+    private static let lyricFont: UIFont = {
+        let base = UIFont.systemFont(ofSize: 22, weight: .semibold)
+        if let d = base.fontDescriptor.withDesign(.rounded) { return UIFont(descriptor: d, size: 22) }
+        return base
+    }()
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
     override var prefersStatusBarHidden: Bool { false }
@@ -550,7 +559,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         // 播放时封面弹起、暂停时收缩，用弹簧动画更有液态感
         UIView.animate(withDuration: 0.55, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.5,
                        options: [.allowUserInteraction, .beginFromCurrentState]) {
-            self.coverImage.transform = playing ? .identity : CGAffineTransform(scaleX: 0.86, y: 0.86)
+            // 缩放整张卡片（封面 + 底板 + 阴影一起缩），否则暂停时封面缩小、露出一圈深色底板
+            self.coverPage.wrap.transform = playing ? .identity : CGAffineTransform(scaleX: 0.88, y: 0.88)
         }
         if let song = song { refreshFav(song) }
     }
@@ -625,9 +635,16 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         }
         for (i, line) in lines.enumerated() {
             let l = LyricLabel()
-            l.text = line.text
-            l.font = .systemFont(ofSize: 21, weight: .bold)
-            l.textColor = .white
+            let para = NSMutableParagraphStyle()
+            para.alignment = .center
+            para.lineHeightMultiple = 1.2
+            para.lineSpacing = 2
+            l.attributedText = NSAttributedString(string: line.text, attributes: [
+                .font: PlayerViewController.lyricFont,
+                .foregroundColor: UIColor.white,
+                .paragraphStyle: para,
+                .kern: 0.5,
+            ])
             l.textAlignment = .center
             l.numberOfLines = 0
             l.lineBreakMode = .byWordWrapping
