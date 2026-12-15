@@ -4,9 +4,17 @@
 
 - 应用名：我的音乐（`CFBundleDisplayName`，Siri 按这个名字识别 App）
 - Bundle ID：`com.mingkang.music`
-- 版本：1.2.9 (1209)
+- 版本：1.2.10 (1210)
 - 最低系统：iOS 17.0
 - 工程文件：`MingkangMusic.xcodeproj`（用 Xcode 打开，已带共享 Scheme `MingkangMusic`）
+
+## 0.15 修复液态玻璃消失（iOS 26 圆角适配）
+
+- **根因**：iOS 26 的 `UIGlassEffect` **不认 `layer.cornerRadius`**，必须用 `UIVisualEffectView.cornerConfiguration`。原先播放岛、账号卡片、Toast、底部 Dock 与选中镜片都还在用 `layer.cornerRadius`，真机上玻璃会退化成直角 / 胶囊形，看起来就是「液态玻璃消失了」。
+- **统一圆角入口**：新增 `LiquidGlass.setCornerRadius(_:on:)` 与 `GlassBackground.setCornerRadius(_:)`，iOS 26 走 `cornerConfiguration = .corners(radius: .fixed(_:))`，低版本退回 `layer.cornerRadius`；`GlassBackground` 内部带半径缓存，布局反复调用不会重复写系统。
+- **播放岛染色修正**：`UIGlassEffect.tintColor` 是「染在玻璃上的色调」，原先 0.82 alpha 的白色会把玻璃糊成一块白板、质感全无。iOS 26 改为 0.18 的极淡提亮；低版本仍用较实的白色保证文字可读。
+- **播放岛描边按版本区分**：iOS 26 的玻璃自带边缘高光，不再叠加 0.5pt 的 layer 描边（叠上去只会变成生硬的 1px 线）；低版本保留描边。
+- **修复范围**：播放岛、账号卡片、Toast、底部 Dock 底板与选中镜片全部切到新入口。
 
 ## 0.14 修复灵动岛在应用内显示
 

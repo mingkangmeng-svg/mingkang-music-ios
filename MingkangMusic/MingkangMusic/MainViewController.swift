@@ -129,8 +129,8 @@ final class AvatarMenuView: UIView {
         addSubview(card)
 
         cardBg.clipsToBounds = true
-        cardBg.layer.cornerRadius = 26
-        cardBg.layer.cornerCurve = .continuous
+        // iOS 26 的 UIGlassEffect 不认 layer.cornerRadius，必须走 cornerConfiguration
+        cardBg.setCornerRadius(26)
         card.addSubview(cardBg)
 
         titleLabel.text = title

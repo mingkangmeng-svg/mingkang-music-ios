@@ -96,6 +96,11 @@ func symbolImage(_ name: String, pointSize: CGFloat, weight: UIImage.SymbolWeigh
 
 /// 通用玻璃底板：iOS 26 使用系统 Liquid Glass，低版本自动退回系统毛玻璃材质。
 final class GlassBackground: UIVisualEffectView {
+    /// 圆角半径：iOS 26 必须走 `cornerConfiguration`，`layer.cornerRadius` 对 UIGlassEffect 无效
+    /// （真机上玻璃会保持直角 / 胶囊形，看起来就像玻璃消失了一样）。
+    /// 低版本退回 layer 圆角。用 `setCornerRadius(_:)` 设置，不要直接改 layer。
+    private var glassCornerRadius: CGFloat = 0
+
     init(interactive: Bool = false, tint: UIColor? = nil) {
         super.init(effect: LiquidGlass.effect(interactive: interactive, tint: tint))
         clipsToBounds = true
@@ -105,6 +110,14 @@ final class GlassBackground: UIVisualEffectView {
         }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:)") }
+
+    /// 设置玻璃圆角：iOS 26 用 `cornerConfiguration`，低版本用 layer。
+    /// 半径会随布局变化（胶囊形按高度算），所以要在 layoutSubviews 里反复调用。
+    func setCornerRadius(_ radius: CGFloat) {
+        guard abs(radius - glassCornerRadius) > 0.01 else { return }
+        glassCornerRadius = radius
+        LiquidGlass.setCornerRadius(radius, on: self)
+    }
 }
 
 /// 官方 Liquid Glass 圆形图标按钮（返回 / 关闭）：使用 UIButton.Configuration.glass() 系列，
@@ -310,6 +323,17 @@ func mkKeyWindow() -> UIWindow? {
 
 /// 玻璃效果：iOS 26+ 使用官方 `UIGlassEffect` / `UIGlassContainerEffect`，低版本退回系统毛玻璃。
 enum LiquidGlass {
+    /// 给玻璃视图设圆角：iOS 26 必须走 `cornerConfiguration`，`layer.cornerRadius` 对 UIGlassEffect
+    /// 不生效（真机上玻璃保持直角 / 胶囊形，看起来就像玻璃消失）。低版本退回 layer 圆角。
+    /// 半径可能随布局变化（胶囊形按高度算），所以要在 layoutSubviews 里反复调用。
+    static func setCornerRadius(_ radius: CGFloat, on view: UIVisualEffectView) {
+        if #available(iOS 26.0, *) {
+            view.cornerConfiguration = .corners(radius: .fixed(Double(radius)))
+        } else {
+            view.layer.cornerRadius = radius
+        }
+    }
+
     /// 生成一块玻璃效果。`interactive` 打开后会有按压高光、跟随手指的液态反馈。
     static func effect(interactive: Bool = false, tint: UIColor? = nil) -> UIVisualEffect {
         if #available(iOS 26.0, *) {
@@ -359,7 +383,8 @@ enum Toast {
         glass.frame = CGRect(x: (window.bounds.width - w) / 2,
                              y: max(60, window.bounds.height - bottomGap - h),
                              width: w, height: h)
-        glass.layer.cornerRadius = h / 2
+        // iOS 26 的 UIGlassEffect 不认 layer.cornerRadius，必须走 cornerConfiguration
+        glass.setCornerRadius(h / 2)
         glass.isUserInteractionEnabled = false
         l.frame = CGRect(x: 18, y: 10, width: w - 36, height: size.height)
         glass.contentView.addSubview(l)

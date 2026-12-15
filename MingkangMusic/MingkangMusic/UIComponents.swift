@@ -794,7 +794,16 @@ final class MiniPlayerView: UIView {
     private let playIcon = AnimatedSymbolView()
     private let nextButton = UIButton(type: .custom)
     private let tapArea = TapView()
-    private let glass = GlassBackground(interactive: false, tint: UIColor(white: 1, alpha: 0.82))
+    private let glass = GlassBackground(interactive: false, tint: MiniPlayerView.glassTint)
+
+    /// 玻璃底板的染色：iOS 26 的 `UIGlassEffect.tintColor` 是「染在玻璃上的色调」，
+    /// 高不透明度会把玻璃整个糊成一块白板、质感全无；系统玻璃本身已足够通透，只给极淡的白色提亮。
+    /// 低版本走的是 `contentView` 底色，仍用较实的白色保证文字可读。
+    private static var glassTint: UIColor? {
+        if #available(iOS 26.0, *) { return UIColor(white: 1, alpha: 0.18) }
+        return UIColor(white: 1, alpha: 0.82)
+    }
+
     private var lastPlaying: Bool?
     private var lastKey = ""
 
@@ -809,9 +818,13 @@ final class MiniPlayerView: UIView {
         layer.shadowRadius = 16
         layer.shadowOffset = CGSize(width: 0, height: 8)
         layer.masksToBounds = false
-        glass.layer.cornerRadius = 24
-        glass.layer.borderWidth = 0.5
-        glass.layer.borderColor = UIColor(white: 1, alpha: 0.65).cgColor
+        // 圆角必须走 GlassBackground.setCornerRadius：iOS 26 的 UIGlassEffect 不认 layer.cornerRadius
+        glass.setCornerRadius(24)
+        if #unavailable(iOS 26.0) {
+            // iOS 26 的玻璃自带边缘高光，再叠一圈 layer 描边只会变成生硬的 1px 线
+            glass.layer.borderWidth = 0.5
+            glass.layer.borderColor = UIColor(white: 1, alpha: 0.65).cgColor
+        }
         glass.isUserInteractionEnabled = false
         addSubview(glass)
 
@@ -1175,9 +1188,10 @@ final class TabBarView: UIView, UIGestureRecognizerDelegate {
 
         let radius = min(w, h) / 2
         glassContainer.frame = bounds
-        glassContainer.layer.cornerRadius = radius
+        // 玻璃圆角必须走 cornerConfiguration（iOS 26 的 UIGlassEffect 不认 layer.cornerRadius）
+        LiquidGlass.setCornerRadius(radius, on: glassContainer)
         glassView.frame = CGRect(origin: .zero, size: bounds.size)
-        glassView.layer.cornerRadius = radius
+        LiquidGlass.setCornerRadius(radius, on: glassView)
         layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: radius).cgPath
 
         let pad: CGFloat = 6
@@ -1197,7 +1211,7 @@ final class TabBarView: UIView, UIGestureRecognizerDelegate {
         if !dragging { indicator.frame = f }
         indicator.layer.cornerRadius = f.height / 2
         lensGlass.frame = indicator.bounds
-        lensGlass.layer.cornerRadius = indicator.layer.cornerRadius
+        LiquidGlass.setCornerRadius(indicator.layer.cornerRadius, on: lensGlass)
         indicator.layer.shadowPath = UIBezierPath(roundedRect: indicator.bounds,
                                                   cornerRadius: indicator.layer.cornerRadius).cgPath
     }
