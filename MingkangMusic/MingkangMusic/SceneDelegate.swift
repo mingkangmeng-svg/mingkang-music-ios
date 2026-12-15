@@ -15,8 +15,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
-        // 回到应用内：立刻清空 Now Playing 信息，灵动岛 / 锁屏媒体卡片随之收起，
-        // 避免在 App 内常驻灵动岛。
+        // 回到应用内：不清空 / 不注销 Now Playing，只切换为「前台暂停态」发布（速率 0），
+        // 既让 App 内灵动岛不常驻正在播放卡片，又保留系统对「本 App 是 Now Playing App」的归属，
+        // 保证之后在 App 外点击灵动岛 / 锁屏卡片能回到本 App。
         Player.shared.setNowPlayingVisible(false)
         // 自动清理 15 天以上没有播放过的歌曲缓存，已下载歌曲不受影响
         CacheManager.shared.autoCleanExpiredIfNeeded(playingPath: Player.shared.currentLocalPlaybackPath)
@@ -27,7 +28,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneWillResignActive(_ scene: UIScene) {
-        // 即将离开 App（锁屏 / 控制中心 / 切换多任务）：立即完整发布媒体信息，
+        // 即将离开 App（锁屏 / 控制中心 / 切换多任务）：立即按真实播放状态完整发布媒体信息，
         // 系统把本 App 作为 Now Playing App，锁屏 / 灵动岛卡片可点击打开 App。
         Player.shared.setNowPlayingVisible(true)
     }

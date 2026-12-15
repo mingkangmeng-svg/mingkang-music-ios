@@ -4,7 +4,7 @@
 
 - 应用名：我的音乐（`CFBundleDisplayName`，Siri 按这个名字识别 App）
 - Bundle ID：`com.mingkang.music`
-- 版本：1.1.20 (1120)
+- 版本：1.1.21 (1121)
 - 最低系统：iOS 17.0
 - 工程文件：`MingkangMusic.xcodeproj`（用 Xcode 打开，已带共享 Scheme `MingkangMusic`）
 

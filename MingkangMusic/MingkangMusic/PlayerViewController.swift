@@ -421,6 +421,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     private var lyrics: [LyricLine] = []
     private var lyricLabels: [LyricLabel] = []
     private var lyricIndex = -1
+    /// 当前行前后两条「保持原间距」的锚点（setCustomSpacing after 的索引），切行时用于复位
+    private var lyricSpacingAnchors: [Int] = []
     private var shownSongKey = ""
     /// 退到后台 / 锁屏期间跳过了封面与模糊背景刷新，回到前台时强制重新加载当前歌曲
     private var needsReloadWhenActive = false
@@ -451,6 +453,14 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         self.view.layoutIfNeeded()
         coverPage.layoutIfNeeded()
         return coverPage.wrap.convert(coverPage.wrap.bounds, to: target)
+    }
+
+    /// 转场用：当前已生成的模糊背景图（还没生成时返回 nil，转场里回退深色底）
+    var transitionBackdropImage: UIImage? { bgImageView.image }
+
+    /// 转场用：展开时先隐藏真实封面，由飞行封面占位，动画结束再无缝交接，避免重影
+    func setTransitionCoverHidden(_ hidden: Bool) {
+        coverPage.wrap.isHidden = hidden
     }
 
     /// 圆体字体：数字与英文用 SF Rounded 更有温度，中文自动回落到苹方对应字重
@@ -532,7 +542,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         lyricScroll.alwaysBounceVertical = true
         lyricPage.addSubview(lyricScroll)
         lyricStack.axis = .vertical
-        lyricStack.spacing = 0
+        // 负间距把普通行距收紧 6pt（insets 6+6-6=6）；当前行前后再用 customSpacing 0 恢复成原间距 12
+        lyricStack.spacing = -6
         lyricStack.alignment = .fill
         lyricScroll.addSubview(lyricStack)
         lyricStack.translatesAutoresizingMaskIntoConstraints = false
@@ -1049,6 +1060,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             v.removeFromSuperview()
         }
         lyricLabels = []
+        lyricSpacingAnchors = []
         if lines.isEmpty {
             let empty = UILabel()
             empty.text = emptyText
@@ -1103,6 +1115,24 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         view.layoutIfNeeded()
     }
 
+    /// 调整歌词行距：当前行与上下相邻行的间距保持原样（12pt，即 label 上下 insets 6+6），
+    /// 其余相邻行利用 lyricStack 的负间距收紧到 6pt。切行时只改当前行前后两处锚点，控件开销很小。
+    private func updateLyricSpacing(around idx: Int) {
+        for a in lyricSpacingAnchors where a >= 0 && a < lyricLabels.count {
+            lyricStack.setCustomSpacing(UIStackView.spacingUseDefault, after: lyricLabels[a])
+        }
+        lyricSpacingAnchors = []
+        guard idx >= 0, idx < lyricLabels.count else { return }
+        var anchors: [Int] = []
+        // setCustomSpacing(_:after:) 作用在「某行之后」的间距上：上一行之后、当前行之后
+        if idx > 0 { anchors.append(idx - 1) }
+        if idx < lyricLabels.count - 1 { anchors.append(idx) }
+        for a in anchors {
+            lyricStack.setCustomSpacing(0, after: lyricLabels[a])
+        }
+        lyricSpacingAnchors = anchors
+    }
+
     private func syncLyric(_ time: Double) {
         if lyricLabels.isEmpty { return }
         // 二分查找当前行；每个刷新周期都检查，歌词不再有最多 1 秒的延迟
@@ -1118,6 +1148,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         let prev = lyricIndex
         lyricIndex = idx
         let stamp = (idx >= 0 && idx < lyrics.count) ? lyrics[idx].ms : -1
+        updateLyricSpacing(around: idx)
         // 离当前行 / 上一行 6 行以外的歌词样式恒定不变，只刷新受影响的窗口，长歌词不再整页遍历
         let window = 6
         let apply = {
@@ -1145,10 +1176,15 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         }
         if lyricPage.isHidden || view.window == nil {
             apply()
+            lyricStack.layoutIfNeeded()
         } else {
             UIView.animate(withDuration: 0.52, delay: 0, usingSpringWithDamping: 0.82, initialSpringVelocity: 0.32,
                            options: [.allowUserInteraction, .beginFromCurrentState],
-                           animations: apply)
+                           animations: {
+                apply()
+                // 行距变化随转场一起弹簧过渡，避免当前行上方歌词突然跳动
+                self.lyricStack.layoutIfNeeded()
+            })
         }
         if idx >= 0 && idx < lyricLabels.count {
             scrollToLyric(lyricLabels[idx], animated: true)
@@ -1386,10 +1422,60 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
 
     /// 跟手结束时把播放页恢复原样
     private func resetPlayerCard() {
+        view.layer.removeAllAnimations()
         view.transform = .identity
+        view.alpha = 1
         view.layer.cornerRadius = 0
         view.layer.shadowOpacity = 0
         view.layer.masksToBounds = false
+    }
+
+    /// 回收目标：把整页缩小回首页迷你播放器的位置与大小（圆角 24 的圆角卡片）
+    private var dismissTarget: (transform: CGAffineTransform, cornerRadius: CGFloat) {
+        let w = max(1, view.bounds.width)
+        let h = max(1, view.bounds.height)
+        var src = transitionSourceFrame
+        if src.isEmpty || src.width < 10 {
+            let tw = min(340, w - 28)
+            src = CGRect(x: (w - tw) / 2, y: h - 98, width: tw, height: 62)
+        }
+        let scale = max(0.08, min(1, src.width / w))
+        // 显式构造：以视图中心为基准缩放，再把中心平移到迷你播放器中心
+        let t = CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+                                  tx: src.midX - w * scale / 2, ty: src.midY - h * scale / 2)
+        // 视觉圆角保持 24，需要除以当前缩放比例
+        return (t, 24 / scale)
+    }
+
+    /// 下拉松手达到阈值后，从当前跟手状态顺势缩小收回迷你播放器，再由首页迷你播放器接上
+    private func finishInteractiveDismiss() {
+        let target = dismissTarget
+        view.layer.removeAllAnimations()
+        view.layer.cornerCurve = .continuous
+        view.layer.masksToBounds = true
+        view.layer.shadowOpacity = 0
+        let radiusAnim = CABasicAnimation(keyPath: "cornerRadius")
+        radiusAnim.fromValue = view.layer.cornerRadius
+        radiusAnim.toValue = target.cornerRadius
+        radiusAnim.duration = 0.34
+        radiusAnim.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0, 0.24, 1)
+        view.layer.add(radiusAnim, forKey: "dismissRadius")
+        view.layer.cornerRadius = target.cornerRadius
+        UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.92, initialSpringVelocity: 0.15,
+                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.view.transform = target.transform
+            self.applyHomeBackdrop(1)
+        } completion: { _ in
+            self.dismiss(animated: false) {
+                self.resetPlayerCard()
+                self.resetHomeBackdrop()
+                self.onClosed?()
+            }
+        }
+        // 最后一段轻微淡出，衔接首页迷你播放器
+        UIView.animate(withDuration: 0.14, delay: 0.22, options: [.curveEaseIn, .allowUserInteraction]) {
+            self.view.alpha = 0
+        }
     }
 
     // MARK: interactive dismiss
@@ -1423,16 +1509,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             let vy = g.velocity(in: view).y
             let projected = progress + (vy / h) * 0.55
             if g.state == .ended && (projected > 0.28 || vy > 900) {
-                let duration = 0.24 * Double(max(0.35, 1 - progress)) + 0.1
-                UIView.animate(withDuration: duration, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
-                    apply(1)
-                }, completion: { _ in
-                    self.dismiss(animated: false) {
-                        self.resetPlayerCard()
-                        self.resetHomeBackdrop()
-                        self.onClosed?()
-                    }
-                })
+                // 达到阈值：从当前跟手位置顺势缩小收回迷你播放器（与展开动画互为逆过程）
+                finishInteractiveDismiss()
             } else {
                 UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.84, initialSpringVelocity: 0.25,
                                options: [.allowUserInteraction, .beginFromCurrentState], animations: {
@@ -1523,7 +1601,7 @@ final class PlayerTransitionAnimator: NSObject, UIViewControllerAnimatedTransiti
     }
 
     func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval {
-        isPresenting ? 0.62 : 0.38
+        isPresenting ? 0.64 : 0.46
     }
 
     func animateTransition(using ctx: UIViewControllerContextTransitioning) {
@@ -1535,12 +1613,17 @@ final class PlayerTransitionAnimator: NSObject, UIViewControllerAnimatedTransiti
                 ctx.completeTransition(false)
                 return
             }
+            let player = toVC as? PlayerViewController
             var finalFrame = ctx.finalFrame(for: toVC)
             if finalFrame.isEmpty { finalFrame = container.bounds }
             toView.frame = finalFrame
             toView.layoutIfNeeded()
 
             let home = fromVC.view
+            home?.layer.removeAllAnimations()
+            home?.transform = .identity
+            home?.alpha = 1
+
             // 来源帧：首页迷你播放器；兜底放在屏幕底部
             var src = sourceFrame
             if src.isEmpty || src.width < 10 {
@@ -1548,24 +1631,37 @@ final class PlayerTransitionAnimator: NSObject, UIViewControllerAnimatedTransiti
             }
             let srcCorner: CGFloat = 24
 
-            // 展开中的深色卡片：从迷你播放器尺寸长成整屏
+            // 展开卡片：铺上与播放页一致的模糊封面背景，从迷你播放器尺寸长成整屏
             let morph = UIView(frame: src)
             morph.backgroundColor = .darkBase
             morph.layer.cornerRadius = srcCorner
             morph.layer.cornerCurve = .continuous
             morph.layer.masksToBounds = true
+            let backdrop = player?.transitionBackdropImage
+            if let bg = backdrop ?? sourceCoverImage {
+                let bgView = UIImageView(image: bg)
+                bgView.contentMode = .scaleAspectFill
+                bgView.clipsToBounds = true
+                bgView.frame = morph.bounds
+                bgView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                morph.addSubview(bgView)
+                let dim = UIView(frame: morph.bounds)
+                dim.backgroundColor = UIColor(white: 0, alpha: backdrop == nil ? 0.42 : 0.16)
+                dim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                morph.addSubview(dim)
+            }
             container.addSubview(morph)
 
-            // 真实播放页叠在卡片上方，随卡片展开在中后段淡入
+            // 真实播放页叠在卡片上方：轻微放大着淡入，在展开中后段接管画面
             toView.alpha = 0
-            toView.transform = .identity
+            toView.transform = CGAffineTransform(scaleX: 0.985, y: 0.985)
             toView.layer.cornerRadius = 0
             toView.layer.masksToBounds = false
             container.addSubview(toView)
             toView.layoutIfNeeded()
 
-            // 封面延续：迷你封面飞到播放页封面位置，避免换页时封面瞬移
-            var targetCover = (toVC as? PlayerViewController)?.transitionCoverRect(in: container) ?? .zero
+            // 封面延续：迷你封面用同一段弹簧飞到播放页封面位置
+            var targetCover = player?.transitionCoverRect(in: container) ?? .zero
             if targetCover.isEmpty {
                 let side = max(80, min(finalFrame.width - 48, finalFrame.height * 0.34))
                 targetCover = CGRect(x: (finalFrame.width - side) / 2,
@@ -1574,6 +1670,8 @@ final class PlayerTransitionAnimator: NSObject, UIViewControllerAnimatedTransiti
             }
             var coverSnap: UIImageView?
             if let img = sourceCoverImage {
+                // 先隐藏真实封面，避免飞行封面与真实封面在淡入时叠出重影
+                player?.setTransitionCoverHidden(true)
                 let iv = UIImageView(image: img)
                 iv.contentMode = .scaleAspectFill
                 iv.clipsToBounds = true
@@ -1581,18 +1679,13 @@ final class PlayerTransitionAnimator: NSObject, UIViewControllerAnimatedTransiti
                     ? CGRect(x: src.minX + 8, y: src.midY - 23, width: 46, height: 46)
                     : sourceCoverFrame
                 iv.frame = startCover
-                let r0 = startCover.width * 13.0 / 46.0
-                iv.layer.cornerRadius = r0
+                iv.layer.cornerRadius = startCover.width * 13.0 / 46.0
                 iv.layer.cornerCurve = .continuous
                 container.addSubview(iv)
                 coverSnap = iv
             }
 
-            // 首页退后缩小并压暗（播放页在台上时保持这个状态，下拉时再随进度恢复）
-            home?.layer.removeAllAnimations()
-            home?.transform = .identity
-            home?.alpha = 1
-
+            // 卡片展开：弹簧从迷你播放器长到整屏，首页同步后退缩小并压暗
             let cardSpring = UIViewPropertyAnimator(duration: 0.58, dampingRatio: 0.86) {
                 morph.frame = finalFrame
                 home?.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
@@ -1600,31 +1693,33 @@ final class PlayerTransitionAnimator: NSObject, UIViewControllerAnimatedTransiti
             }
             cardSpring.startAnimation()
 
-            // 圆角从 24 收拢到 0
+            // 圆角从 24 收拢到 0，与卡片展开同段缓动
             let radiusAnim = CABasicAnimation(keyPath: "cornerRadius")
             radiusAnim.fromValue = srcCorner
             radiusAnim.toValue = 0
-            radiusAnim.duration = 0.5
-            radiusAnim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            radiusAnim.duration = 0.54
+            radiusAnim.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.3, 1)
             morph.layer.add(radiusAnim, forKey: "morphRadius")
             morph.layer.cornerRadius = 0
 
             if let cs = coverSnap {
-                let targetCorner = targetCover.width * 0.075
-                UIView.animate(withDuration: 0.56, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.4,
+                UIView.animate(withDuration: 0.56, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0.35,
                                options: [.allowUserInteraction, .beginFromCurrentState]) {
                     cs.frame = targetCover
-                    cs.layer.cornerRadius = targetCorner
+                    cs.layer.cornerRadius = targetCover.width * 0.075
                 }
             }
 
-            // 播放页内容（标题、按钮、模糊背景）在卡片展开后段淡入
-            UIView.animate(withDuration: 0.32, delay: 0.14, options: [.allowUserInteraction, .curveEaseOut]) {
+            // 播放页内容在中后段淡入接管（背景同图，衔接不闪）
+            UIView.animate(withDuration: 0.34, delay: 0.16, options: [.curveEaseOut, .allowUserInteraction]) {
                 toView.alpha = 1
+                toView.transform = .identity
             }
+
             cardSpring.addCompletion { _ in
                 morph.removeFromSuperview()
                 coverSnap?.removeFromSuperview()
+                player?.setTransitionCoverHidden(false)
                 toView.alpha = 1
                 toView.transform = .identity
                 toView.layer.cornerRadius = 0
@@ -1641,29 +1736,65 @@ final class PlayerTransitionAnimator: NSObject, UIViewControllerAnimatedTransiti
                 ctx.completeTransition(false)
                 return
             }
+            (fromVC as? PlayerViewController)?.setTransitionCoverHidden(false)
             let home = ctx.view(forKey: .to) ?? fromVC.presentingViewController?.view
             if let h = home, h.superview == nil {
                 container.insertSubview(h, belowSubview: fromView)
             }
-            let h = max(1, fromView.bounds.height)
+            // 从干净的整屏状态开始收起（防御上次手势可能留下的变换）
             fromView.layer.removeAllAnimations()
             fromView.layer.cornerCurve = .continuous
+            fromView.layer.cornerRadius = 0
+            fromView.layer.masksToBounds = false
+            fromView.transform = .identity
+            fromView.alpha = 1
+            if let h = home {
+                h.layer.removeAllAnimations()
+                if h.transform == .identity {
+                    h.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+                    h.alpha = 0.86
+                }
+            }
+
+            let w = max(1, fromView.bounds.width)
+            let hgt = max(1, fromView.bounds.height)
+            var src = sourceFrame
+            if src.isEmpty || src.width < 10 {
+                let tw = min(340, w - 28)
+                src = CGRect(x: (w - tw) / 2, y: hgt - 98, width: tw, height: 62)
+            }
+            let scale = max(0.08, min(1, src.width / w))
+            let target = CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+                                           tx: src.midX - w * scale / 2, ty: src.midY - hgt * scale / 2)
+            let targetRadius = 24 / scale
             fromView.layer.masksToBounds = true
-            home?.layer.removeAllAnimations()
-            UIView.animate(withDuration: 0.36, delay: 0, options: [.allowUserInteraction, .curveEaseIn]) {
-                fromView.layer.cornerRadius = 42
-                fromView.transform = CGAffineTransform(translationX: 0, y: h * 0.12).scaledBy(x: 0.9, y: 0.9)
-                fromView.alpha = 0
+            fromView.layer.cornerRadius = targetRadius
+            let radiusAnim = CABasicAnimation(keyPath: "cornerRadius")
+            radiusAnim.fromValue = 0
+            radiusAnim.toValue = targetRadius
+            radiusAnim.duration = 0.44
+            radiusAnim.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0, 0.24, 1)
+            fromView.layer.add(radiusAnim, forKey: "dismissRadius")
+
+            // 整页缩小收回到迷你播放器位置，首页同步从缩小压暗恢复
+            UIView.animate(withDuration: 0.44, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0.15,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) {
+                fromView.transform = target
                 home?.transform = .identity
                 home?.alpha = 1
             } completion: { _ in
-                fromView.layer.cornerRadius = 0
-                fromView.layer.masksToBounds = false
+                fromView.layer.removeAllAnimations()
                 fromView.transform = .identity
                 fromView.alpha = 1
+                fromView.layer.cornerRadius = 0
+                fromView.layer.masksToBounds = false
                 home?.transform = .identity
                 home?.alpha = 1
                 ctx.completeTransition(!ctx.transitionWasCancelled)
+            }
+            // 收尾轻微淡出，与首页迷你播放器交接
+            UIView.animate(withDuration: 0.16, delay: 0.24, options: [.curveEaseIn, .allowUserInteraction]) {
+                fromView.alpha = 0
             }
         }
     }

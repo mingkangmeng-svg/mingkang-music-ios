@@ -1,21 +1,36 @@
 import UIKit
 
-/// 热搜榜单行：前三名用深色序号徽标，其余浅灰；按下整行高亮并轻微回弹。
+/// 热搜榜单条目：每条都是独立的白色圆角方块卡片（与首页歌曲卡片同款外观），
+/// 前三名用深色序号徽标，第 1 名带「热」标签，按下整卡高亮并轻微回弹。
 final class HotSearchRowControl: UIControl {
     var onTap: (() -> Void)?
+    private let highlightView = UIView()
     private let badge = UIView()
     private let rankLabel = UILabel()
     private let termLabel = UILabel()
     private let hotTag = UILabel()
+    private let chevron = UIImageView()
 
     init(rank: Int, term: String) {
         super.init(frame: .zero)
-        backgroundColor = .clear     // 保持透明：避免 UIStackView 自带底色盖住按下高亮
         let top3 = rank <= 3
         let top1 = rank == 1
 
+        // 与首页 SongCardView 一致的卡片外观：白色半透明底 + 圆角 18 + 细描边
+        backgroundColor = UIColor(hex: 0xFFFFFF, alpha: 0.96)
+        layer.cornerRadius = 18
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 1
+        layer.borderColor = UIColor(hex: 0x000000, alpha: 0.05).cgColor
+        layer.masksToBounds = true
+
+        highlightView.backgroundColor = UIColor(hex: 0x000000, alpha: 0.05)
+        highlightView.alpha = 0
+        highlightView.isUserInteractionEnabled = false
+        addSubview(highlightView)
+
         badge.isUserInteractionEnabled = false
-        badge.layer.cornerRadius = 8
+        badge.layer.cornerRadius = 9
         badge.layer.cornerCurve = .continuous
         badge.backgroundColor = top3 ? .inkStrong : .soft
         addSubview(badge)
@@ -47,8 +62,14 @@ final class HotSearchRowControl: UIControl {
             addSubview(hotTag)
         }
 
+        chevron.image = symbolImage("chevron.right", pointSize: 12, weight: .semibold)
+        chevron.tintColor = .faint
+        chevron.contentMode = .center
+        chevron.isUserInteractionEnabled = false
+        addSubview(chevron)
+
         addTarget(self, action: #selector(tapped), for: .touchUpInside)
-        heightAnchor.constraint(equalToConstant: 50).isActive = true
+        heightAnchor.constraint(equalToConstant: 64).isActive = true
     }
     required init?(coder: NSCoder) { fatalError("init(coder:)") }
 
@@ -57,7 +78,7 @@ final class HotSearchRowControl: UIControl {
             guard oldValue != isHighlighted else { return }
             UIView.animate(withDuration: isHighlighted ? 0.12 : 0.3, delay: 0,
                            options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut]) {
-                self.backgroundColor = self.isHighlighted ? UIColor(hex: 0x000000, alpha: 0.05) : .clear
+                self.highlightView.alpha = self.isHighlighted ? 1 : 0
                 let s: CGFloat = self.isHighlighted ? 0.985 : 1
                 self.transform = CGAffineTransform(scaleX: s, y: s)
             }
@@ -66,11 +87,14 @@ final class HotSearchRowControl: UIControl {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        highlightView.frame = bounds
         let w = bounds.width, h = bounds.height
-        let badgeSide: CGFloat = 24
-        badge.frame = CGRect(x: 14, y: (h - badgeSide) / 2, width: badgeSide, height: badgeSide)
+        let badgeSide: CGFloat = 26
+        badge.frame = CGRect(x: 16, y: (h - badgeSide) / 2, width: badgeSide, height: badgeSide)
         rankLabel.frame = badge.bounds
-        var right = w - 14
+        let chevSide: CGFloat = 18
+        chevron.frame = CGRect(x: w - 16 - chevSide, y: (h - chevSide) / 2, width: chevSide, height: chevSide)
+        var right = chevron.frame.minX - 8
         if hotTag.superview != nil {
             let tw: CGFloat = 20, th: CGFloat = 16
             hotTag.frame = CGRect(x: right - tw, y: (h - th) / 2, width: tw, height: th)
@@ -815,8 +839,10 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             }
         }
         let showBack = (sub != nil)
-        if backButton.isHidden == showBack {
-            if showBack {
+        if showBack {
+            // 进入二级页面：箭头从左侧弹出（若仍在隐藏动画中也能可靠地重新显示）
+            if backButton.isHidden || backButton.alpha < 0.99 {
+                backButton.layer.removeAllAnimations()
                 backButton.isHidden = false
                 backButton.alpha = 0
                 backButton.transform = CGAffineTransform(scaleX: 0.6, y: 0.6)
@@ -825,16 +851,20 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
                     self.backButton.alpha = 1
                     self.backButton.transform = .identity
                 }
-            } else {
-                UIView.animate(withDuration: 0.16, delay: 0, options: [.allowUserInteraction, .curveEaseIn, .beginFromCurrentState], animations: {
-                    self.backButton.alpha = 0
-                    self.backButton.transform = CGAffineTransform(scaleX: 0.6, y: 0.6)
-                }, completion: { _ in
-                    self.backButton.isHidden = true
-                    self.backButton.alpha = 1
-                    self.backButton.transform = .identity
-                })
             }
+        } else if !backButton.isHidden {
+            // 回到根页面：箭头缩放淡出，并在动画结束后真正隐藏
+            backButton.layer.removeAllAnimations()
+            UIView.animate(withDuration: 0.16, delay: 0, options: [.allowUserInteraction, .curveEaseIn, .beginFromCurrentState], animations: {
+                self.backButton.alpha = 0
+                self.backButton.transform = CGAffineTransform(scaleX: 0.6, y: 0.6)
+            }, completion: { _ in
+                // 动画期间可能又重新进入了二级页面，只有仍在根页面时才隐藏
+                guard self.sub == nil else { return }
+                self.backButton.isHidden = true
+                self.backButton.alpha = 1
+                self.backButton.transform = .identity
+            })
         }
         searchRow.isHidden = (curTab != .search)
         view.setNeedsLayout()
@@ -995,6 +1025,8 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             tabBar.setSelected(Tab.mine.rawValue, animated: false)
             showMineRoot()
         }
+        // 返回后同步标题与左上角返回按钮（sub 已清空，箭头会淡出隐藏）
+        refreshChrome()
     }
 
     @objc private func edgePanned(_ g: UIScreenEdgePanGestureRecognizer) {
@@ -1301,19 +1333,19 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             }
         }
 
-        // 热搜榜：白色圆角卡片榜单，前三名深色序号徽标、第 1 名带「热」标签；
-        // 加载中先用骨架行占位，数据到达后原地展开替换。
+        // 热搜榜：15 条，每条都是独立的白色圆角方块卡片（与首页歌曲卡片一致）；
+        // 加载中先用骨架卡片占位，数据到达后原地展开替换。
         contentStack.addArrangedSubview(makeHotSectionHeader())
-        let hot = makeHotCardContainer()
-        for _ in 0..<6 { hot.stack.addArrangedSubview(makeHotSkeletonRow()) }
-        contentStack.addArrangedSubview(hot.wrap)
+        let hotList = makeHotListContainer()
+        for _ in 0..<5 { hotList.addArrangedSubview(makeHotSkeletonCard()) }
+        contentStack.addArrangedSubview(hotList)
         animateContentIn()
 
         Task {
             let terms = await NeteaseAPI.hotSearch()
             await MainActor.run {
                 guard g == self.gen, self.curTab == .search, self.sub == nil else { return }
-                self.fillHotCard(hot.stack, terms: terms)
+                self.fillHotList(hotList, terms: terms)
             }
         }
     }
@@ -1345,98 +1377,79 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         return wrap
     }
 
-    /// 热搜卡片容器：外层负责圆角描边与柔和投影，内层 stack 负责裁剪内容。
-    private func makeHotCardContainer() -> (wrap: UIView, stack: UIStackView) {
-        let wrap = UIView()
-        wrap.backgroundColor = .card
-        wrap.layer.cornerRadius = 20
-        wrap.layer.cornerCurve = .continuous
-        wrap.layer.borderWidth = 1
-        wrap.layer.borderColor = UIColor(hex: 0x000000, alpha: 0.045).cgColor
-        wrap.layer.shadowColor = UIColor(hex: 0x1C1C1E).cgColor
-        wrap.layer.shadowOpacity = 0.06
-        wrap.layer.shadowRadius = 14
-        wrap.layer.shadowOffset = CGSize(width: 0, height: 6)
-
+    /// 热搜列表容器：透明纵向 stack；每条热搜自己就是一张独立卡片，间距与首页歌曲列表一致（8）
+    private func makeHotListContainer() -> UIStackView {
         let stack = UIStackView()
         stack.axis = .vertical
-        stack.spacing = 0
+        stack.spacing = 8
         stack.alignment = .fill
-        stack.backgroundColor = .card
-        stack.layer.cornerRadius = 20
-        stack.layer.cornerCurve = .continuous
-        stack.clipsToBounds = true
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        wrap.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: wrap.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: wrap.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: wrap.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: wrap.bottomAnchor),
-        ])
-        return (wrap, stack)
+        return stack
     }
 
-    private func fillHotCard(_ card: UIStackView, terms: [String]) {
-        for v in card.arrangedSubviews {
-            card.removeArrangedSubview(v)
+    private func fillHotList(_ list: UIStackView, terms: [String]) {
+        for v in list.arrangedSubviews {
+            list.removeArrangedSubview(v)
             v.removeFromSuperview()
         }
         var newViews: [UIView] = []
         if terms.isEmpty {
+            let card = UIView()
+            card.backgroundColor = UIColor(hex: 0xFFFFFF, alpha: 0.96)
+            card.layer.cornerRadius = 18
+            card.layer.cornerCurve = .continuous
+            card.layer.borderWidth = 1
+            card.layer.borderColor = UIColor(hex: 0x000000, alpha: 0.05).cgColor
+            card.heightAnchor.constraint(equalToConstant: 64).isActive = true
             let retry = ClosureButton(type: .custom)
             retry.setTitle("热搜加载失败，点此重试", for: .normal)
             retry.setTitleColor(.ink, for: .normal)
             retry.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
-            retry.backgroundColor = .clear
-            retry.heightAnchor.constraint(equalToConstant: 56).isActive = true
+            retry.translatesAutoresizingMaskIntoConstraints = false
             retry.onTap = { [weak self] in self?.showSearchHome() }
-            card.addArrangedSubview(retry)
-            newViews.append(retry)
+            card.addSubview(retry)
+            NSLayoutConstraint.activate([
+                retry.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+                retry.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+                retry.topAnchor.constraint(equalTo: card.topAnchor),
+                retry.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+            ])
+            list.addArrangedSubview(card)
+            newViews.append(card)
         } else {
-            for (i, term) in terms.prefix(12).enumerated() {
-                if i > 0 {
-                    let sep = makeHotSeparator()
-                    card.addArrangedSubview(sep)
-                    newViews.append(sep)
-                }
+            for (i, term) in terms.prefix(15).enumerated() {
                 let row = HotSearchRowControl(rank: i + 1, term: term)
                 row.onTap = { [weak self] in self?.performSearch(term) }
-                card.addArrangedSubview(row)
+                list.addArrangedSubview(row)
                 newViews.append(row)
             }
         }
-        newViews.forEach { $0.alpha = 0 }
-        view.setNeedsLayout()
-        UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.88, initialSpringVelocity: 0.25,
-                       options: [.allowUserInteraction, .beginFromCurrentState]) {
-            newViews.forEach { $0.alpha = 1 }
-            self.view.layoutIfNeeded()
+        for v in newViews {
+            v.alpha = 0
+            v.transform = CGAffineTransform(translationX: 0, y: 10)
+        }
+        view.layoutIfNeeded()
+        // 逐条错峰淡入上浮，前 8 条依次出现，其余同步跟上
+        for (i, v) in newViews.enumerated() {
+            let delay = min(Double(i), 7) * 0.028
+            UIView.animate(withDuration: 0.42, delay: delay, usingSpringWithDamping: 0.88, initialSpringVelocity: 0.3,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) {
+                v.alpha = 1
+                v.transform = .identity
+            }
         }
     }
 
-    private func makeHotSeparator() -> UIView {
-        let wrap = UIView()
-        let line = UIView()
-        line.backgroundColor = UIColor(hex: 0x000000, alpha: 0.055)
-        line.translatesAutoresizingMaskIntoConstraints = false
-        wrap.addSubview(line)
-        NSLayoutConstraint.activate([
-            wrap.heightAnchor.constraint(equalToConstant: 1),
-            line.leadingAnchor.constraint(equalTo: wrap.leadingAnchor, constant: 50),
-            line.trailingAnchor.constraint(equalTo: wrap.trailingAnchor, constant: -14),
-            line.topAnchor.constraint(equalTo: wrap.topAnchor),
-            line.bottomAnchor.constraint(equalTo: wrap.bottomAnchor),
-        ])
-        return wrap
-    }
-
-    private func makeHotSkeletonRow() -> UIView {
-        let row = UIView()
-        row.heightAnchor.constraint(equalToConstant: 50).isActive = true
+    private func makeHotSkeletonCard() -> UIView {
+        let card = UIView()
+        card.backgroundColor = UIColor(hex: 0xFFFFFF, alpha: 0.96)
+        card.layer.cornerRadius = 18
+        card.layer.cornerCurve = .continuous
+        card.layer.borderWidth = 1
+        card.layer.borderColor = UIColor(hex: 0x000000, alpha: 0.05).cgColor
+        card.heightAnchor.constraint(equalToConstant: 64).isActive = true
         let badge = UIView()
         badge.backgroundColor = .soft
-        badge.layer.cornerRadius = 8
+        badge.layer.cornerRadius = 9
         badge.layer.cornerCurve = .continuous
         badge.translatesAutoresizingMaskIntoConstraints = false
         let bar = UIView()
@@ -1444,19 +1457,19 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         bar.layer.cornerRadius = 6
         bar.layer.cornerCurve = .continuous
         bar.translatesAutoresizingMaskIntoConstraints = false
-        row.addSubview(badge)
-        row.addSubview(bar)
+        card.addSubview(badge)
+        card.addSubview(bar)
         NSLayoutConstraint.activate([
-            badge.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 14),
-            badge.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-            badge.widthAnchor.constraint(equalToConstant: 24),
-            badge.heightAnchor.constraint(equalToConstant: 24),
+            badge.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
+            badge.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+            badge.widthAnchor.constraint(equalToConstant: 26),
+            badge.heightAnchor.constraint(equalToConstant: 26),
             bar.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 12),
-            bar.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            bar.centerYAnchor.constraint(equalTo: card.centerYAnchor),
             bar.heightAnchor.constraint(equalToConstant: 14),
-            bar.widthAnchor.constraint(equalTo: row.widthAnchor, multiplier: 0.44),
+            bar.widthAnchor.constraint(equalTo: card.widthAnchor, multiplier: 0.44),
         ])
-        return row
+        return card
     }
 
     private func performSearch(_ raw: String) {
