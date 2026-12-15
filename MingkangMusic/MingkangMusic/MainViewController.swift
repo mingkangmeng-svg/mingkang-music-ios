@@ -327,7 +327,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             let side: CGFloat = 18
             let dockW = min(max(240, w - side * 2), 380)
             tabBar.frame = CGRect(x: (w - dockW) / 2,
-                                  y: h - safe.bottom - 4 - dockH,
+                                  y: h - max(safe.bottom - 8, 6) - dockH,
                                   width: dockW, height: dockH)
             areaX = 0
             areaW = w

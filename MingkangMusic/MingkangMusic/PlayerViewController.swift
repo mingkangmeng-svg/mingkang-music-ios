@@ -81,7 +81,7 @@ final class GradientView: UIView {
 }
 
 final class LyricLabel: TapLabel {
-    var insets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+    var insets = UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
     /// 文字四周额外放宽一点可点范围，避免短句点不中
     private let tapSlopX: CGFloat = 6
     private let tapSlopY: CGFloat = 3
@@ -637,8 +637,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             let l = LyricLabel()
             let para = NSMutableParagraphStyle()
             para.alignment = .center
-            para.lineHeightMultiple = 1.2
-            para.lineSpacing = 2
+            para.lineHeightMultiple = 1.14
+            para.lineSpacing = 1
             l.attributedText = NSAttributedString(string: line.text, attributes: [
                 .font: PlayerViewController.lyricFont,
                 .foregroundColor: UIColor.white,

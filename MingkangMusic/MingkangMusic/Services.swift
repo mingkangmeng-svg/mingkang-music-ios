@@ -221,7 +221,7 @@ enum Services {
             // 在无损音质下会拿到几十 MB 的 FLAC，AVPlayer 流式加载就会报「文件过大」。
             var trialUrl: String?
             var bodianError: Error?
-            let high = quality != "standard"
+            let high = false   // 波点固定最低音质
             do {
                 let r = try await BodianAPI.audioUrlInfo(song.id, preferHigh: high)
                 if !r.trial { return r.url }
@@ -232,8 +232,7 @@ enum Services {
             if let alt = await bodianAlternative(for: song, preferHigh: high) { return alt }
             // 波点只有试听或取不到地址时，才退到网易云同名歌（音质封顶极高，不取 FLAC）
             if let twin = await neteaseTwin(for: song) {
-                let capped = quality == "lossless" ? "exhigh" : quality
-                return await NeteaseAPI.songUrl(id: twin.id, cookie: Store.shared.state.cookie, level: capped)
+                return await NeteaseAPI.songUrl(id: twin.id, cookie: Store.shared.state.cookie, level: "standard")
             }
             if let t = trialUrl { trialKeys.insert(song.key); return t }
             throw bodianError ?? HTTPError("波点：没有可播放地址")

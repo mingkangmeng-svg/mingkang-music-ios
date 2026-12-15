@@ -208,7 +208,7 @@ enum Toast {
         let w = min(maxW, size.width + 36)
         let h = size.height + 20
         // 浮在「悬浮 Dock + 迷你播放器」上方，避免被挡住
-        let bottomGap = max(0, window.safeAreaInsets.bottom) + 4 + 62 + 10 + 62 + 14
+        let bottomGap = max(0, window.safeAreaInsets.bottom - 8) + 6 + 62 + 10 + 62 + 14
         let glass = GlassBackground(interactive: false, dark: true)
         glass.tag = tag
         glass.frame = CGRect(x: (window.bounds.width - w) / 2,

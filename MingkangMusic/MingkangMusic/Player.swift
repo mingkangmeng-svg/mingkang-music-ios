@@ -264,7 +264,7 @@ final class Player {
             return AVPlayerItem(url: URL(fileURLWithPath: local))
         }
         do {
-            let lv = level ?? Store.shared.state.settings.quality
+            let lv = song.source == 1 ? "standard" : (level ?? Store.shared.state.settings.quality)
             let ck = song.key + "|" + lv
             let urlString: String
             if let c = urlCache[ck], Date().timeIntervalSince(c.at) < 600 {
@@ -408,7 +408,7 @@ final class Player {
         // 在线播放失败（如「资源超出最大大小」这类系统流式加载错误）：
         // 先把整首歌下载到本地再播，绕开 AVPlayer 的网络加载；仍不行再逐级降音质重试
         let ladder: [String] = {
-            if song.source == 1 { return ["exhigh", "standard"] }
+            if song.source == 1 { return ["standard"] }
             let q = Store.shared.state.settings.quality
             switch q {
             case "lossless": return ["lossless", "exhigh", "standard"]

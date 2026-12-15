@@ -141,8 +141,9 @@ enum BodianAPI {
         let blocked = status == 7 || status == -1
         let st = currentState()
         var lastErr: Error?
-        let candidates = preferHigh ? [("mp3", "320kmp3"), ("mp3", "128kmp3")]
-                                    : [("mp3", "128kmp3"), ("mp3", "320kmp3")]
+        // 波点音质锁死在最低档（128k mp3），不再请求 320k：文件小、CDN 响应稳定
+        _ = preferHigh
+        let candidates = [("mp3", "128kmp3")]
         for (format, br) in candidates {
             do {
                 let body: [String: Any] = ["devId": st.deviceId, "musicId": id, "format": format, "br": br, "freeSign": ""]
