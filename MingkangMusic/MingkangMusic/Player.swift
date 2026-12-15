@@ -168,7 +168,9 @@ final class Player {
         av.volume = Float(max(0, min(1, Store.shared.state.settings.volume)))
         av.automaticallyWaitsToMinimizeStalling = true
         av.actionAtItemEnd = .pause
-        av.allowsExternalPlayback = true
+        // 纯音频播放不走“外部视频播放”：否则 Apple TV / 电视会切到系统自己的播放布局，
+        // 而不是一比一镜像手机画面。歌名 / 歌手 / 封面 / 歌词改由 nowPlayingInfo 提供。
+        av.allowsExternalPlayback = false
         timeObs = av.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
                                              queue: .main) { [weak self] _ in
             Task { @MainActor in self?.refreshLyricLine(force: false) }
@@ -272,6 +274,11 @@ final class Player {
                 }
             }
             Task { @MainActor in
+                if reason == .oldDeviceUnavailable, wasAirPlay, !self.publishNowPlaying, !self.externalOutputActive {
+                    // 前台断开 AirPlay：收回媒体信息，灵动岛不再常驻
+                    MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+                    MPNowPlayingInfoCenter.default().playbackState = .stopped
+                }
                 if reason == .oldDeviceUnavailable {
                     // 只有上一个输出是耳机 / 蓝牙等私密设备时才暂停；AirPlay 断开继续用本机扬声器播放
                     if wasPrivateOutput && !wasAirPlay {
@@ -810,10 +817,19 @@ final class Player {
         publishNowPlaying = visible
         if visible {
             updateNowPlaying(forceElapsed: true)
-        } else {
+        } else if !externalOutputActive {
+            // 正在 AirPlay / 投屏时保留信息，电视和音箱才能继续显示歌名、歌手、封面、歌词
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             MPNowPlayingInfoCenter.default().playbackState = .stopped
         }
+    }
+
+    /// 当前是否输出到 AirPlay / 外接屏幕（电视、HomePod、Apple TV 等）
+    private var externalOutputActive: Bool {
+        if AVAudioSession.sharedInstance().currentRoute.outputs.contains(where: { $0.portType == .airPlay }) {
+            return true
+        }
+        return UIScreen.screens.count > 1
     }
 
     private func updateNowPlaying(durationOverride: Double? = nil, elapsedOverride: Double? = nil,
@@ -825,8 +841,9 @@ final class Player {
             }
             return
         }
-        // 前台不向系统提交媒体信息，避免应用内也呼出灵动岛媒体卡片
-        guard publishNowPlaying else { return }
+        // 前台不向系统提交媒体信息，避免应用内也呼出灵动岛媒体卡片；
+        // 但 AirPlay / 投屏时接收端只认这份信息，必须照常发布
+        guard publishNowPlaying || externalOutputActive else { return }
         var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
         info[MPMediaItemPropertyTitle] = song.name
         info[MPMediaItemPropertyArtist] = song.artist.isEmpty ? "未知歌手" : song.artist

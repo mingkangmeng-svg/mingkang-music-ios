@@ -497,7 +497,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         routePicker.backgroundColor = .clear
         routePicker.tintColor = .white
         routePicker.activeTintColor = .white
-        routePicker.prioritizesVideoDevices = false
+        routePicker.prioritizesVideoDevices = true   // 电视 / Apple TV 优先走屏幕镜像，一比一显示手机画面
         view.addSubview(routePicker)
         // 其他播放控制按钮保留统一的弹簧按压反馈（返回按钮使用系统 Liquid Glass 自带的交互反馈）；
         // 中央播放键圆圈保持固定不动，只有内部图标做切换动画
@@ -1220,8 +1220,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     private func startTimer() {
         lastSec = -1
         lastDur = -1
-        // 跟随屏幕刷新（最高 60Hz 足够：进度条一帧只动不到 0.2pt，再高只是白白耗电；动画本身仍然 120Hz）
-        progressTicker.start(minimum: 30, maximum: 60, preferred: 60)
+        // 跟随屏幕刷新，最高 120Hz
+        progressTicker.start(minimum: 60, maximum: 120, preferred: 120)
         tick()
     }
 
