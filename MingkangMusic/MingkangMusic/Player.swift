@@ -629,6 +629,37 @@ final class Player {
     // MARK: - 歌词（播放页与锁屏 / AirPlay 共用同一份）
 
     /// 同一首歌只请求一次歌词：播放页和锁屏同步同时要时共用同一个请求；
+    /// 根据歌名 / 歌手判断这首歌的原词语言；判断不了时返回 nil，由歌词文本自行推断。
+    private static func songPrefersCJK(_ song: Song) -> Bool? {
+        func scriptCounts(_ raw: String) -> (cjk: Int, latin: Int) {
+            // 去掉括号里的译名 / 补充说明，避免“晴天 (Sunny Day)”这类写法干扰判断
+            let cleaned = raw.replacingOccurrences(of: "\\([^)]*\\)|（[^）]*）|\\[[^\\]]*\\]|【[^】]*】",
+                                                   with: "", options: .regularExpression)
+            var cjk = 0, latin = 0
+            for scalar in cleaned.unicodeScalars {
+                let v = scalar.value
+                if (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v)
+                    || (0x3040...0x30FF).contains(v) || (0xAC00...0xD7AF).contains(v) {
+                    cjk += 1
+                } else if (0x41...0x5A).contains(v) || (0x61...0x7A).contains(v) {
+                    latin += 1
+                }
+            }
+            return (cjk, latin)
+        }
+        let name = scriptCounts(song.name)
+        if name.latin > 0 && name.cjk == 0 { return false }
+        if name.cjk > 0 && name.latin == 0 { return true }
+        let artist = scriptCounts(song.artist)
+        if artist.latin > 0 && artist.cjk == 0 { return false }
+        if artist.cjk > 0 && artist.latin == 0 { return true }
+        let total = (cjk: name.cjk + artist.cjk, latin: name.latin + artist.latin)
+        if total.latin > 0 && total.cjk == 0 { return false }
+        if total.cjk > 0 && total.latin == 0 { return true }
+        if total.cjk == 0 && total.latin == 0 { return nil }
+        return total.cjk > total.latin
+    }
+
     /// 偶发网络失败会在短时间内自动重试一次，成功结果按歌曲缓存（内存 + 磁盘）。
     func lyrics(for song: Song) async -> [LyricLine] {
         let key = song.key
@@ -636,7 +667,7 @@ final class Player {
         if let t = lyricInflight[key] { return await t.value }
         let task = Task.detached { () -> [LyricLine] in
             for attempt in 0..<2 {
-                let lines = parseLrc(await Services.lyricForPlayback(song))
+                let lines = parseLrc(await Services.lyricForPlayback(song), preferredCJK: Self.songPrefersCJK(song))
                 if !lines.isEmpty { return lines }
                 if attempt == 0 { try? await Task.sleep(nanoseconds: 320_000_000) }
             }

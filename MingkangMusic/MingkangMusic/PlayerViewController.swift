@@ -122,6 +122,10 @@ final class SeekControl: UIView {
     }
 
     private func layoutFrames() {
+        // 进度条每秒刷新 30 次：关掉子层隐式动画（否则渐变层 frame 会被 0.25s 拖尾），避免进度条发飘
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
         let w = bounds.width, h = bounds.height
         let th: CGFloat = expanded ? 9 : 4
         let y = (h - th) / 2
@@ -135,9 +139,12 @@ final class SeekControl: UIView {
         thumb.bounds = CGRect(x: 0, y: 0, width: ts, height: ts)
         thumb.center = CGPoint(x: fw, y: h / 2)
         thumb.layer.cornerRadius = ts / 2
+        thumb.layer.shadowPath = UIBezierPath(ovalIn: thumb.bounds).cgPath
     }
 
     private func update(_ p: Double) {
+        // 变化不到半个像素就不重排，省掉大量无效布局
+        if abs(p - progress) * Double(max(1, bounds.width)) < 0.5, p != 0, p != 1 { return }
         progress = p
         layoutFrames()
     }
@@ -361,7 +368,9 @@ final class CoverPageView: UIView {
 
 final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate, UIScrollViewDelegate {
     private let bgImageView = UIImageView()
-    private let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
+    /// 背景压暗层（原来是实时 UIVisualEffectView 模糊，配合背景缓动会每帧重新模糊，改成预模糊 + 纯色压暗）
+    private let blurView = UIView()
+    private let bgSource = UIImageView()
     private let ambient = GradientView()
     private let shade = GradientView()
     private let closeButton = GlassIconButton(symbol: "chevron.down", pointSize: 17, weight: .semibold,
@@ -425,6 +434,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         bgImageView.clipsToBounds = true
         view.addSubview(bgImageView)
         blurView.isUserInteractionEnabled = false
+        blurView.backgroundColor = UIColor(white: 0, alpha: 0.42)
         view.addSubview(blurView)
         // 随封面明暗变化的灰白氛围光（配色跟随黑白图标，不再带封面色相）
         ambient.isUserInteractionEnabled = false
@@ -851,11 +861,40 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             guard let self = self, ok, self.shownSongKey == song.key else { return }
             self.updateAmbient(for: self.coverImage.image)
         }
-        Services.loadCover(for: song, into: bgImageView, size: 300)
+        let songKey = song.key
+        Services.loadCover(for: song, into: bgSource, size: 300) { [weak self] ok in
+            guard let self = self, self.shownSongKey == songKey else { return }
+            self.applyBackdrop(ok ? self.bgSource.image : nil)
+        }
         refreshFav(song)
         loadLyrics(for: song)
         lastSec = -1
         lastDur = -1
+    }
+
+    // MARK: backdrop
+
+    /// 把封面缩成一张小图放大铺底，等价于很重的模糊，但没有任何实时模糊开销。
+    private func applyBackdrop(_ image: UIImage?) {
+        let key = shownSongKey
+        guard let image = image else { bgImageView.image = nil; return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let w: CGFloat = 56
+            let h = max(1, w * image.size.height / max(1, image.size.width))
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1
+            fmt.opaque = true
+            let tiny = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: fmt).image { _ in
+                image.draw(in: CGRect(x: 0, y: 0, width: w, height: h))
+            }
+            DispatchQueue.main.async {
+                guard let self = self, self.shownSongKey == key else { return }
+                UIView.transition(with: self.bgImageView, duration: 0.5,
+                                  options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                    self.bgImageView.image = tiny
+                }
+            }
+        }
     }
 
     // MARK: ambient color
@@ -1017,11 +1056,15 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         // 同时间戳的翻译行排在原词后面：命中翻译时回退到原词，光标只追踪原词
         while idx > 0 && lyrics[idx].isTranslation { idx -= 1 }
         if idx == lyricIndex { return }
+        let prev = lyricIndex
         lyricIndex = idx
         let stamp = (idx >= 0 && idx < lyrics.count) ? lyrics[idx].ms : -1
+        // 离当前行 / 上一行 6 行以外的歌词样式恒定不变，只刷新受影响的窗口，长歌词不再整页遍历
+        let window = 6
         let apply = {
             for (i, l) in self.lyricLabels.enumerated() {
                 guard i < self.lyrics.count else { continue }
+                if prev >= 0 && abs(i - idx) > window && abs(i - prev) > window { continue }
                 let isTrans = self.lyrics[i].isTranslation
                 let on = i == idx
                 let dist = abs(i - idx)
@@ -1030,17 +1073,12 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
                     let sameGroup = stamp >= 0 && self.lyrics[i].ms == stamp
                     l.alpha = sameGroup ? 0.58 : CGFloat(max(0.24, 0.42 - 0.05 * Double(dist)))
                     l.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
-                    l.layer.shadowOpacity = 0
-                    l.layer.shadowRadius = 0
                 } else {
                     l.alpha = on ? 1 : CGFloat(max(0.28, 0.58 - 0.07 * Double(dist)))
                     l.transform = on ? .identity : CGAffineTransform(scaleX: 0.92, y: 0.92)
-                    // 当前行加一点白色柔光，歌词层次更清楚
-                    l.layer.shadowColor = UIColor.white.cgColor
-                    l.layer.shadowOpacity = on ? 0.26 : 0
-                    l.layer.shadowRadius = on ? 7 : 0
-                    l.layer.shadowOffset = .zero
                 }
+                // 当前行白色柔光：layer 阴影不会跟着 UIView.animate 走，单独补一段渐变
+                self.setLyricGlow(l, on: on && !isTrans)
             }
         }
         if lyricPage.isHidden || view.window == nil {
@@ -1053,6 +1091,24 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         if idx >= 0 && idx < lyricLabels.count {
             scrollToLyric(lyricLabels[idx], animated: true)
         }
+    }
+
+    private func setLyricGlow(_ l: UILabel, on: Bool) {
+        let target: Float = on ? 0.26 : 0
+        let layer = l.layer
+        if layer.shadowOpacity == target { return }
+        layer.shadowColor = UIColor.white.cgColor
+        layer.shadowRadius = 7
+        layer.shadowOffset = .zero
+        if view.window != nil && !lyricPage.isHidden {
+            let a = CABasicAnimation(keyPath: "shadowOpacity")
+            a.fromValue = layer.presentation()?.shadowOpacity ?? layer.shadowOpacity
+            a.toValue = target
+            a.duration = 0.38
+            a.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            layer.add(a, forKey: "glow")
+        }
+        layer.shadowOpacity = target
     }
 
     private func scrollToLyric(_ target: LyricLabel, animated: Bool) {

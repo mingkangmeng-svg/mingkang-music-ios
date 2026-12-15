@@ -205,7 +205,7 @@ private func lyricLineScript(_ text: String) -> (cjk: Int, latin: Int) {
     return (cjk, latin)
 }
 
-func parseLrc(_ text: String) -> [LyricLine] {
+func parseLrc(_ text: String, preferredCJK: Bool? = nil) -> [LyricLine] {
     var raw: [(ms: Int, text: String, order: Int)] = []
     let pattern = "\\[(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?\\]"
     guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
@@ -260,13 +260,20 @@ func parseLrc(_ text: String) -> [LyricLine] {
             groups.append([item])
         }
     }
-    var cjkFirst = 0, latinFirst = 0
-    for g in groups {
-        let head = g[0].text
-        let sc = lyricLineScript(head)
-        if sc.cjk > sc.latin { cjkFirst += 1 } else if sc.latin > 0 { latinFirst += 1 }
+    // 原词语言：优先使用歌曲本身的标题 / 歌手判断（英文歌即使翻译行排在前面或时间戳更早，也仍然追踪英文原词）；
+    // 无法判断时再退回按歌词首行语言统计。
+    let preferCJK: Bool
+    if let p = preferredCJK {
+        preferCJK = p
+    } else {
+        var cjkFirst = 0, latinFirst = 0
+        for g in groups {
+            let head = g[0].text
+            let sc = lyricLineScript(head)
+            if sc.cjk > sc.latin { cjkFirst += 1 } else if sc.latin > 0 { latinFirst += 1 }
+        }
+        preferCJK = cjkFirst >= latinFirst && cjkFirst > 0
     }
-    let preferCJK = cjkFirst >= latinFirst && cjkFirst > 0
 
     var out: [LyricLine] = []
     out.reserveCapacity(raw.count)
@@ -282,13 +289,22 @@ func parseLrc(_ text: String) -> [LyricLine] {
                 mainIdx = i
             }
         } else {
-            if let i = g.firstIndex(where: { let s = lyricLineScript($0.text); return s.cjk <= s.latin && s.latin > 0 }) {
-                mainIdx = i
+            // 英文原词：选拉丁字母最多的一行（避免翻译行里混入英文单词时被误判）
+            var bestLatin = -1
+            for (i, item) in g.enumerated() {
+                let s = lyricLineScript(item.text)
+                let score = s.latin - s.cjk
+                if score > bestLatin {
+                    bestLatin = score
+                    mainIdx = i
+                }
             }
         }
-        out.append(LyricLine(ms: g[mainIdx].ms, text: g[mainIdx].text))
+        let mainMs = g[mainIdx].ms
+        out.append(LyricLine(ms: mainMs, text: g[mainIdx].text))
         for (i, item) in g.enumerated() where i != mainIdx {
-            out.append(LyricLine(ms: item.ms, text: item.text, isTranslation: true))
+            // 同一组统一时间戳，保证输出按时间单调递增，光标定位不会落到翻译行
+            out.append(LyricLine(ms: mainMs, text: item.text, isTranslation: true))
         }
     }
     return out

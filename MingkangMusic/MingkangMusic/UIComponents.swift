@@ -83,7 +83,7 @@ final class TapCardControl: UIControl {
         didSet {
             guard oldValue != isHighlighted else { return }
             if isHighlighted {
-                UIView.animate(withDuration: 0.12, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+                UIView.animate(withDuration: 0.12, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut]) {
                     self.transform = CGAffineTransform(scaleX: 0.975, y: 0.975)
                     self.alpha = 0.88
                 }
