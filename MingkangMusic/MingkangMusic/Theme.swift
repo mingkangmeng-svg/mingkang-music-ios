@@ -165,7 +165,7 @@ final class AnimatedSymbolView: UIImageView {
     required init?(coder: NSCoder) { fatalError("init(coder:)") }
 
     func setSymbol(_ name: String, pointSize: CGFloat, weight: UIImage.SymbolWeight = .semibold,
-                   tint: UIColor, animated: Bool) {
+                   tint: UIColor, animated: Bool, rotate: Bool = true, fromScale: CGFloat = 0.6) {
         self.pointSize = pointSize
         self.fontWeight = weight
         let newImage = symbolImage(name, pointSize: pointSize, weight: weight)
@@ -191,14 +191,21 @@ final class AnimatedSymbolView: UIImageView {
 
         image = newImage
         tintColor = tint
-        // 新图标略微回弹放大，旧图标缩放旋转着退场
-        transform = CGAffineTransform(scaleX: 0.6, y: 0.6).rotated(by: -0.28)
+        // 新图标略微回弹放大，旧图标缩放退场；rotate = false 时只缩放不旋转，避免圆形按钮内的图标出现斜角
+        let start: CGAffineTransform = rotate
+            ? CGAffineTransform(scaleX: fromScale, y: fromScale).rotated(by: -0.28)
+            : CGAffineTransform(scaleX: fromScale, y: fromScale)
+        let end: CGAffineTransform = rotate
+            ? CGAffineTransform(scaleX: fromScale, y: fromScale).rotated(by: 0.28)
+            : CGAffineTransform(scaleX: fromScale, y: fromScale)
+        transform = start
         alpha = 0
-        UIView.animate(withDuration: 0.46, delay: 0, usingSpringWithDamping: 0.56, initialSpringVelocity: 0.9,
+        UIView.animate(withDuration: rotate ? 0.46 : 0.38, delay: 0, usingSpringWithDamping: rotate ? 0.56 : 0.74,
+                       initialSpringVelocity: rotate ? 0.9 : 0.5,
                        options: [.allowUserInteraction, .beginFromCurrentState]) {
             self.transform = .identity
             self.alpha = 1
-            old.transform = CGAffineTransform(scaleX: 0.6, y: 0.6).rotated(by: 0.28)
+            old.transform = end
             old.alpha = 0
         } completion: { _ in
             old.removeFromSuperview()

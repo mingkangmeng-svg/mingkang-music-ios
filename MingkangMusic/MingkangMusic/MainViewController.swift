@@ -198,6 +198,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         case favorites
         case recent
         case local
+        case searchResults
     }
 
     // MARK: views
@@ -550,6 +551,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             case .favorites: newTitle = "我的收藏"
             case .recent: newTitle = "最近播放"
             case .local: newTitle = "本地歌曲"
+            case .searchResults: newTitle = "搜索"
             }
         } else {
             switch curTab {
@@ -718,6 +720,9 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             }
             return
         }
+        if curTab == .search && (t != .search || sub != nil) {
+            clearSearchText()
+        }
         curTab = t
         sub = nil
         gen += 1
@@ -755,10 +760,17 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             } else {
                 loadDaily()
             }
+        case .searchResults:
+            sub = nil
+            gen += 1
+            searchGen += 1
+            clearSearchText()
+            showSearchHome()
         case .favorites, .recent, .local:
             curTab = .mine
             sub = nil
             gen += 1
+            searchGen += 1
             tabBar.setSelected(Tab.mine.rawValue, animated: false)
             showMineRoot()
         }
@@ -1026,6 +1038,12 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
     // MARK: search
 
+    private func clearSearchText() {
+        searchField.resignFirstResponder()
+        if (searchField.text ?? "").isEmpty { return }
+        searchField.text = ""
+    }
+
     private func saveRecentSearch(_ q: String) {
         var list = Store.shared.state.recentSearch.filter { $0 != q }
         list.insert(q, at: 0)
@@ -1152,7 +1170,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         }
         saveRecentSearch(q)
         curTab = .search
-        sub = nil
+        sub = .searchResults
         gen += 1
         searchGen += 1
         let sg = searchGen
@@ -1168,7 +1186,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             let bd = await bdTask.value
             let list = mergeSearch(net, bd)
             await MainActor.run {
-                guard sg == self.searchGen, self.curTab == .search, self.sub == nil else { return }
+                guard sg == self.searchGen, self.curTab == .search, self.sub == .searchResults else { return }
                 if list.isEmpty {
                     self.showMessage("搜索失败，换个关键词试试")
                 } else {
@@ -1219,22 +1237,22 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         DownloadManager.shared.repairLocalArt()
 
         let e1 = EntryRowView(title: "我的收藏", sub: "\(favs.count) 首 · 网易云+波点合并",
-                              symbol: "heart.fill", tint: .accent)
+                              symbol: "heart.fill", tint: .ink)
         e1.onTap = { [weak self] in self?.openFavorites() }
         contentStack.addArrangedSubview(cardWrap(e1, height: 74))
 
         let e2 = EntryRowView(title: "最近播放", sub: "\(hist.count) 首",
-                              symbol: "clock.fill", tint: .indigo)
+                              symbol: "clock.fill", tint: .ink)
         e2.onTap = { [weak self] in self?.openRecent() }
         contentStack.addArrangedSubview(cardWrap(e2, height: 74))
 
         let e3 = EntryRowView(title: "本地歌曲", sub: "\(locals.count) 首已下载",
-                              symbol: "arrow.down.circle.fill", tint: .green)
+                              symbol: "arrow.down.circle.fill", tint: .ink)
         e3.onTap = { [weak self] in self?.openLocal() }
         contentStack.addArrangedSubview(cardWrap(e3, height: 74))
 
         let e4 = EntryRowView(title: "设置", sub: "播放模式：\(PlayMode.name(store.state.settings.mode))",
-                              symbol: "gearshape.fill", tint: .sub)
+                              symbol: "gearshape.fill", tint: .ink)
         e4.onTap = { [weak self] in
             self?.navigationController?.pushViewController(SettingsViewController(), animated: true)
         }

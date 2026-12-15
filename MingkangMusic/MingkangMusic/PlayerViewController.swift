@@ -545,7 +545,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         playButton.backgroundColor = .white
         playButton.tintColor = .ink
         playButton.layer.cornerRadius = 36
-        playButton.layer.cornerCurve = .continuous
+        playButton.layer.cornerCurve = .circular
+        playButton.clipsToBounds = false
         playButton.layer.shadowColor = UIColor.white.cgColor
         playButton.layer.shadowOpacity = 0.32
         playButton.layer.shadowRadius = 18
@@ -643,6 +644,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
                 btn.frame = CGRect(x: cx - size / 2, y: ctrlY + (ctrlH - size) / 2, width: size, height: size)
             }
             playButton.layer.cornerRadius = 36
+            playButton.layer.shadowPath = UIBezierPath(ovalIn: playButton.bounds).cgPath
         } else {
             // portrait: phone layout
             let padX: CGFloat = 24
@@ -684,7 +686,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             prevButton.frame = CGRect(x: areaX + areaW * 0.165 - prevSize / 2, y: cy - prevSize / 2, width: prevSize, height: prevSize)
             playButton.frame = CGRect(x: w / 2 - playSize / 2, y: cy - playSize / 2, width: playSize, height: playSize)
             nextButton.frame = CGRect(x: areaX + areaW * 0.835 - nextSize / 2, y: cy - nextSize / 2, width: nextSize, height: nextSize)
-            playButton.layer.cornerRadius = 36
+            playButton.layer.cornerRadius = playSize / 2
+            playButton.layer.shadowPath = UIBezierPath(ovalIn: playButton.bounds).cgPath
         }
         dots.page = page
         playIcon.frame = playButton.bounds
@@ -719,7 +722,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         let isFirst = (lastPlayingState == nil)
         let stateChanged = !isFirst && lastPlayingState != playing
         let symbol = playing ? "pause.fill" : "play.fill"
-        playIcon.setSymbol(symbol, pointSize: 26, weight: .bold, tint: .ink, animated: stateChanged)
+        // 中央圆形按钮内的图标切换只做缩放淡入淡出、不旋转，避免动画过程中出现斜角
+        playIcon.setSymbol(symbol, pointSize: 26, weight: .bold, tint: .ink, animated: stateChanged,
+                           rotate: false, fromScale: 0.78)
         if stateChanged {
             // 双圈涟漪：内圈快、外圈慢，叠加按钮阴影先鼓后落的脉冲，切换更细腻
             pulsePlayRing()
@@ -760,6 +765,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         ring.layer.borderWidth = 1.5
         ring.layer.borderColor = UIColor.white.withAlphaComponent(0.75).cgColor
         ring.layer.cornerRadius = side / 2
+        ring.layer.cornerCurve = .circular
         ring.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         ring.alpha = 0
         ring.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
