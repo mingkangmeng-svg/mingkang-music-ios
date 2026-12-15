@@ -121,11 +121,12 @@ final class SeekControl: UIView {
         layoutFrames()
     }
 
-    private func layoutFrames() {
-        // 进度条每秒刷新 30 次：关掉子层隐式动画（否则渐变层 frame 会被 0.25s 拖尾），避免进度条发飘
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
+    private func layoutFrames(disableActions: Bool = true) {
+        // 进度条每秒刷新 30 次：关掉子层隐式动画（否则渐变层 frame 会被 0.25s 拖尾），避免进度条发飘；
+        // 拖动展开 / 收起时需要保留动画，否则轨道粗细和滑块大小会瞬间跳变
+        if disableActions { CATransaction.begin() }
+        if disableActions { CATransaction.setDisableActions(true) }
+        defer { if disableActions { CATransaction.commit() } }
         let w = bounds.width, h = bounds.height
         let th: CGFloat = expanded ? 9 : 4
         let y = (h - th) / 2
@@ -143,8 +144,8 @@ final class SeekControl: UIView {
     }
 
     private func update(_ p: Double) {
-        // 变化不到半个像素就不重排，省掉大量无效布局
-        if abs(p - progress) * Double(max(1, bounds.width)) < 0.5, p != 0, p != 1 { return }
+        // 变化不到半个像素就不重排，省掉大量无效布局（宽度尚未布局时直接记录，避免首帧进度被丢弃）
+        if bounds.width > 1, abs(p - progress) * Double(bounds.width) < 0.5, p != 0, p != 1 { return }
         progress = p
         layoutFrames()
     }
@@ -161,7 +162,7 @@ final class SeekControl: UIView {
                        options: [.allowUserInteraction, .beginFromCurrentState]) {
             self.thumb.alpha = on ? 1 : 0
             self.thumb.transform = on ? .identity : CGAffineTransform(scaleX: 0.4, y: 0.4)
-            self.layoutFrames()
+            self.layoutFrames(disableActions: false)
         }
     }
 
@@ -874,24 +875,38 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
 
     // MARK: backdrop
 
-    /// 把封面缩成一张小图放大铺底，等价于很重的模糊，但没有任何实时模糊开销。
+    private static let backdropContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    /// 预生成毛玻璃背景：CoreImage 高斯模糊出平滑的模糊封面再铺底，
+    /// 既有毛玻璃质感，又避免实时 UIVisualEffectView 随封面缓动每帧重算模糊。
     private func applyBackdrop(_ image: UIImage?) {
         let key = shownSongKey
         guard let image = image else { bgImageView.image = nil; return }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let w: CGFloat = 56
+            // 先缩到中等尺寸再做高斯模糊，模糊结果平滑过渡、放大后不会出现马赛克方块
+            let w: CGFloat = 180
             let h = max(1, w * image.size.height / max(1, image.size.width))
             let fmt = UIGraphicsImageRendererFormat()
             fmt.scale = 1
             fmt.opaque = true
-            let tiny = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: fmt).image { _ in
+            var output = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: fmt).image { _ in
                 image.draw(in: CGRect(x: 0, y: 0, width: w, height: h))
+            }
+            if let input = CIImage(image: output) {
+                let extent = input.extent
+                let radius = max(extent.width, extent.height) * 0.12
+                let blurred = input.clampedToExtent()
+                    .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
+                    .cropped(to: extent)
+                if let cg = PlayerViewController.backdropContext.createCGImage(blurred, from: extent) {
+                    output = UIImage(cgImage: cg)
+                }
             }
             DispatchQueue.main.async {
                 guard let self = self, self.shownSongKey == key else { return }
                 UIView.transition(with: self.bgImageView, duration: 0.5,
                                   options: [.transitionCrossDissolve, .allowUserInteraction]) {
-                    self.bgImageView.image = tiny
+                    self.bgImageView.image = output
                 }
             }
         }
