@@ -630,7 +630,7 @@ final class Player {
 
     /// 同一首歌只请求一次歌词：播放页和锁屏同步同时要时共用同一个请求；
     /// 根据歌名 / 歌手判断这首歌的原词语言；判断不了时返回 nil，由歌词文本自行推断。
-    private static func songPrefersCJK(_ song: Song) -> Bool? {
+    nonisolated private static func songPrefersCJK(_ song: Song) -> Bool? {
         func scriptCounts(_ raw: String) -> (cjk: Int, latin: Int) {
             // 去掉括号里的译名 / 补充说明，避免“晴天 (Sunny Day)”这类写法干扰判断
             let cleaned = raw.replacingOccurrences(of: "\\([^)]*\\)|（[^）]*）|\\[[^\\]]*\\]|【[^】]*】",
