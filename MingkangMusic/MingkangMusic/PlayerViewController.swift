@@ -154,13 +154,13 @@ final class CoverPageView: UIView {
         guard w > 0, h > 0 else { return }
         let side = max(60, min(w - horizontalInset * 2, h - 8))
         let size = CGSize(width: side, height: side)
-        wrap.frame = CGRect(x: (w - side) / 2, y: (h - side) / 2, width: side, height: side)
+        // 缩放 transform 加在 wrap 上（封面 + 底板 + 阴影一起缩），用 bounds + center 布局避免错位
+        wrap.bounds = CGRect(origin: .zero, size: size)
+        wrap.center = CGPoint(x: w / 2, y: h / 2)
         let radius = side * 0.075
         wrap.layer.cornerRadius = radius
         imageView.layer.cornerRadius = radius
-        // 用 bounds + center 而不是 frame：封面有播放/暂停的缩放 transform，直接改 frame 会错位
-        imageView.bounds = CGRect(origin: .zero, size: size)
-        imageView.center = CGPoint(x: side / 2, y: side / 2)
+        imageView.frame = CGRect(origin: .zero, size: size)
         placeholderIcon.frame = CGRect(origin: .zero, size: size)
         wrap.layer.shadowPath = UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: radius).cgPath
     }
@@ -472,7 +472,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         // 播放时封面弹起、暂停时收缩，用弹簧动画更有液态感
         UIView.animate(withDuration: 0.55, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.5,
                        options: [.allowUserInteraction, .beginFromCurrentState]) {
-            self.coverImage.transform = playing ? .identity : CGAffineTransform(scaleX: 0.86, y: 0.86)
+            self.coverPage.wrap.transform = playing ? .identity : CGAffineTransform(scaleX: 0.86, y: 0.86)
         }
         if let song = song { refreshFav(song) }
     }
