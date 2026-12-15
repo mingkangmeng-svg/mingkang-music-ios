@@ -70,6 +70,126 @@ final class HotBannerView: UIView {
 }
 
 /// Root screen: 首页 / 搜索 / 我的 tabs, the header with the account pill, the mini player and the tab bar.
+/// 头像菜单：锚定在头像左下方的自定义 Liquid Glass 弹窗，带弹出 / 收起动画，点击空白处关闭。
+final class AvatarMenuView: UIView {
+    var onAccount: (() -> Void)?
+    var onSettings: (() -> Void)?
+    var onDismiss: (() -> Void)?
+
+    private let dim = UIView()
+    private let card = UIView()
+    private let cardBg = GlassBackground(interactive: false)
+    private let titleLabel = UILabel()
+    private let subLabel = UILabel()
+    private let accountButton = ClosureButton(type: .custom)
+    private let settingsButton = ClosureButton(type: .custom)
+    private let cardSize = CGSize(width: 236, height: 194)
+    private var cardAnchor: CGPoint = .zero
+    private var closing = false
+
+    init(title: String, subtitle: String) {
+        super.init(frame: .zero)
+        backgroundColor = .clear
+
+        dim.backgroundColor = UIColor(hex: 0x000000, alpha: 0.16)
+        dim.alpha = 0
+        dim.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(dismissTapped)))
+        addSubview(dim)
+
+        card.backgroundColor = .clear
+        card.layer.shadowColor = UIColor.black.cgColor
+        card.layer.shadowOpacity = 0.18
+        card.layer.shadowRadius = 24
+        card.layer.shadowOffset = CGSize(width: 0, height: 12)
+        // 以右上角为锚点：从头像左下角附近弹出来
+        card.layer.anchorPoint = CGPoint(x: 1, y: 0)
+        addSubview(card)
+
+        cardBg.clipsToBounds = true
+        cardBg.layer.cornerRadius = 26
+        cardBg.layer.cornerCurve = .continuous
+        card.addSubview(cardBg)
+
+        titleLabel.text = title
+        titleLabel.font = .systemFont(ofSize: 18, weight: .bold)
+        titleLabel.textColor = .inkStrong
+        titleLabel.textAlignment = .center
+        titleLabel.lineBreakMode = .byTruncatingTail
+        card.addSubview(titleLabel)
+
+        subLabel.text = subtitle
+        subLabel.font = .systemFont(ofSize: 13)
+        subLabel.textColor = .sub
+        subLabel.textAlignment = .center
+        subLabel.lineBreakMode = .byTruncatingTail
+        card.addSubview(subLabel)
+
+        accountButton.setTitle("账号", for: .normal)
+        settingsButton.setTitle("设置", for: .normal)
+        for b in [accountButton, settingsButton] {
+            b.setTitleColor(.ink, for: .normal)
+            b.titleLabel?.font = .systemFont(ofSize: 16, weight: .bold)
+            b.backgroundColor = UIColor(hex: 0x8E8E93, alpha: 0.16)
+            b.layer.cornerRadius = 22
+            b.layer.cornerCurve = .continuous
+            b.addSpringPress(scale: 0.96)
+            card.addSubview(b)
+        }
+        accountButton.onTap = { [weak self] in self?.onAccount?() }
+        settingsButton.onTap = { [weak self] in self?.onSettings?() }
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        dim.frame = bounds
+        let w = cardSize.width, h = cardSize.height
+        let x = min(max(14, cardAnchor.x - w), max(14, bounds.width - w - 14))
+        let y = min(max(14, cardAnchor.y), max(14, bounds.height - h - 14))
+        card.bounds = CGRect(origin: .zero, size: cardSize)
+        // anchorPoint = (1, 0)：position 即卡片右上角，弹出动画从头像左下角附近展开
+        card.layer.position = CGPoint(x: x + w, y: y)
+        card.layer.shadowPath = UIBezierPath(roundedRect: card.bounds, cornerRadius: 26).cgPath
+        cardBg.frame = card.bounds
+        titleLabel.frame = CGRect(x: 18, y: 20, width: w - 36, height: 22)
+        subLabel.frame = CGRect(x: 18, y: 45, width: w - 36, height: 17)
+        accountButton.frame = CGRect(x: 16, y: 78, width: w - 32, height: 44)
+        settingsButton.frame = CGRect(x: 16, y: 132, width: w - 32, height: 44)
+    }
+
+    func present(in window: UIWindow, anchor: CGRect) {
+        frame = window.bounds
+        window.addSubview(self)
+        cardAnchor = CGPoint(x: anchor.maxX, y: anchor.maxY + 8)
+        layoutIfNeeded()
+        dim.alpha = 0
+        card.alpha = 0
+        card.transform = CGAffineTransform(scaleX: 0.72, y: 0.72).translatedBy(x: 0, y: -10)
+        UIView.animate(withDuration: 0.46, delay: 0, usingSpringWithDamping: 0.7, initialSpringVelocity: 0.55,
+                       options: [.allowUserInteraction]) {
+            self.dim.alpha = 1
+            self.card.alpha = 1
+            self.card.transform = .identity
+        }
+        Haptic.light()
+    }
+
+    func dismissMenu() {
+        guard !closing else { return }
+        closing = true
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.allowUserInteraction, .curveEaseIn], animations: {
+            self.dim.alpha = 0
+            self.card.alpha = 0
+            self.card.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
+        }, completion: { _ in
+            self.removeFromSuperview()
+            self.onDismiss?()
+        })
+    }
+
+    @objc private func dismissTapped() { dismissMenu() }
+}
+
 final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFieldDelegate, UIGestureRecognizerDelegate {
 
     enum Tab: Int { case home = 0, search = 1, mine = 2 }
@@ -90,6 +210,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     private let titleLabel = UILabel()
     private let loginPill = ClosureButton(type: .custom)
     private let avatarView = UIImageView()
+    private var avatarMenu: AvatarMenuView?
 
     private let searchRow = UIView()
     private let searchField = UITextField()
@@ -304,8 +425,10 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
                 return
             }
             let vc = PlayerViewController()
-            // overFullScreen：下面的首页保留在层级里，侧滑返回时才能看到首页从后面浮上来
-            vc.modalPresentationStyle = .overFullScreen
+            // 自定义转场：下面首页保留在层级里，并从迷你播放器的位置向上弹开；
+            // 侧滑返回时首页从后面浮上来。
+            vc.modalPresentationStyle = .custom
+            vc.transitioningDelegate = vc
             vc.onClosed = { [weak self] in self?.miniPlayer.refresh() }
             self?.present(vc, animated: true)
         }
@@ -492,18 +615,24 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     }
 
     @objc private func showAvatarMenu() {
-        guard Store.shared.neteaseLoggedIn else { return }
+        guard Store.shared.neteaseLoggedIn, avatarMenu == nil, let window = view.window else { return }
         let prof = Store.shared.state.profile
         let nick = (prof?.nickname.isEmpty == false) ? (prof?.nickname ?? "") : "我的账号"
-        let ac = UIAlertController(title: nick, message: "网易云音乐 · 已登录", preferredStyle: .actionSheet)
-        ac.addAction(UIAlertAction(title: "账号", style: .default) { [weak self] _ in
-            self?.navigationController?.pushViewController(AccountViewController(), animated: true)
-        })
-        ac.addAction(UIAlertAction(title: "设置", style: .default) { [weak self] _ in
-            self?.navigationController?.pushViewController(SettingsViewController(), animated: true)
-        })
-        ac.addAction(UIAlertAction(title: "取消", style: .cancel))
-        presentSheet(ac)
+        let menu = AvatarMenuView(title: nick, subtitle: "网易云音乐 · 已登录")
+        menu.onAccount = { [weak self] in
+            guard let self = self else { return }
+            self.avatarMenu?.dismissMenu()
+            self.navigationController?.pushViewController(AccountViewController(), animated: true)
+        }
+        menu.onSettings = { [weak self] in
+            guard let self = self else { return }
+            self.avatarMenu?.dismissMenu()
+            self.navigationController?.pushViewController(SettingsViewController(), animated: true)
+        }
+        menu.onDismiss = { [weak self] in self?.avatarMenu = nil }
+        avatarMenu = menu
+        let anchor = avatarView.convert(avatarView.bounds, to: window)
+        menu.present(in: window, anchor: anchor)
     }
 
     private func presentSheet(_ ac: UIAlertController) {
@@ -1019,9 +1148,9 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         guard textField === searchField else { return }
         UIView.animate(withDuration: 0.24, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
             self.searchField.backgroundColor = .white
-            self.searchField.layer.borderColor = UIColor.accent.withAlphaComponent(0.55).cgColor
+            self.searchField.layer.borderColor = UIColor.accent.withAlphaComponent(0.38).cgColor
             self.searchField.layer.shadowColor = UIColor.accent.cgColor
-            self.searchField.layer.shadowOpacity = 0.18
+            self.searchField.layer.shadowOpacity = 0.12
             self.searchField.layer.shadowRadius = 10
             self.searchField.layer.shadowOffset = CGSize(width: 0, height: 4)
         }

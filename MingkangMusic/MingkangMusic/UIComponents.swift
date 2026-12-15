@@ -55,8 +55,8 @@ final class SectionLabel: UIView {
         dot.layer.cornerRadius = 3
         dot.layer.cornerCurve = .continuous
         dot.layer.shadowColor = UIColor.accent.cgColor
-        dot.layer.shadowOpacity = 0.35
-        dot.layer.shadowRadius = 4
+        dot.layer.shadowOpacity = 0.22
+        dot.layer.shadowRadius = 3
         dot.layer.shadowOffset = .zero
         addSubview(dot)
         label.text = text
@@ -141,7 +141,7 @@ final class EmptyStateView: UIView {
         iconWrap.layer.cornerCurve = .continuous
         iconWrap.translatesAutoresizingMaskIntoConstraints = false
         let icon = UIImageView(image: symbolImage(symbol, pointSize: 22, weight: .semibold))
-        icon.tintColor = UIColor(hex: 0xB4B4BC)
+        icon.tintColor = UIColor(hex: 0xB4B4B4)
         icon.contentMode = .center
         icon.translatesAutoresizingMaskIntoConstraints = false
         iconWrap.addSubview(icon)
@@ -289,11 +289,11 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
         if song.fee == 1 {
             vipLabel.text = "VIP"
             vipLabel.font = .systemFont(ofSize: 10, weight: .bold)
-            vipLabel.textColor = UIColor(hex: 0xB8860B)
-            vipLabel.backgroundColor = UIColor(hex: 0xFFD60A, alpha: 0.2)
+            // VIP 徽标跟随黑白配色：墨黑底白字
+            vipLabel.textColor = .white
+            vipLabel.backgroundColor = .ink
             vipLabel.layer.cornerRadius = 6
-            vipLabel.layer.borderWidth = 1
-            vipLabel.layer.borderColor = UIColor(hex: 0xFFD60A, alpha: 0.4).cgColor
+            vipLabel.layer.borderWidth = 0
             vipLabel.layer.masksToBounds = true
             vipLabel.insets = UIEdgeInsets(top: 1, left: 5, bottom: 1, right: 5)
             addSubview(vipLabel)
@@ -484,7 +484,7 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
                 self.dlSpinner.stopAnimating()
                 self.dlButton.setImage(symbolImage("checkmark", pointSize: 13, weight: .bold), for: .normal)
                 self.dlButton.setTitle(nil, for: .normal)
-                self.dlButton.tintColor = .green
+                self.dlButton.tintColor = .ink
             }
         }
         if changed && window != nil {
@@ -682,8 +682,8 @@ final class SettingRowView: UIView {
     }
     private func refreshPill() {
         pillLabel.text = pillOn ? "已登录" : "未登录"
-        pillLabel.textColor = pillOn ? UIColor(hex: 0x1A8D4A) : .sub
-        pillLabel.backgroundColor = pillOn ? UIColor(hex: 0xE5F7EC) : UIColor(hex: 0xEFEFF4)
+        pillLabel.textColor = pillOn ? .white : .sub
+        pillLabel.backgroundColor = pillOn ? .ink : UIColor(hex: 0xEFEFEF)
         setNeedsLayout()
     }
 
@@ -998,8 +998,8 @@ final class TabBarView: UIView, UIGestureRecognizerDelegate {
     private let glassContainer = UIVisualEffectView(effect: LiquidGlass.container(spacing: 8))
     private let glassView = UIVisualEffectView(effect: LiquidGlass.effect(interactive: true))
     private let indicator = UIView()
-    private let lensGlass = UIVisualEffectView(effect: LiquidGlass.effect(
-        interactive: false, tint: UIColor.accent.withAlphaComponent(0.16)))
+    // 选中镜片：纯系统玻璃，不叠加任何染色
+    private let lensGlass = UIVisualEffectView(effect: LiquidGlass.effect(interactive: false))
     private var pan: UIPanGestureRecognizer!
     private var dragging = false
     private let feedback = UISelectionFeedbackGenerator()
@@ -1028,12 +1028,12 @@ final class TabBarView: UIView, UIGestureRecognizerDelegate {
         layer.shadowRadius = 16
         layer.shadowOffset = CGSize(width: 0, height: 8)
 
-        // 选中镜片：一块带主色 tint 的玻璃
+        // 选中镜片：纯系统玻璃，不做任何染色
         indicator.isUserInteractionEnabled = false
         indicator.backgroundColor = .clear
         indicator.layer.cornerCurve = .continuous
-        indicator.layer.shadowColor = UIColor.accent.cgColor
-        indicator.layer.shadowOpacity = 0.2
+        indicator.layer.shadowColor = UIColor.black.cgColor
+        indicator.layer.shadowOpacity = 0.14
         indicator.layer.shadowRadius = 10
         indicator.layer.shadowOffset = CGSize(width: 0, height: 4)
         indicator.layer.masksToBounds = false

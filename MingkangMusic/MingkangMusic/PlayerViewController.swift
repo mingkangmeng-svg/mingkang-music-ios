@@ -3,40 +3,30 @@ import CoreImage
 
 // MARK: - small custom views
 
-/// 封面 / 歌词分页指示器：两个固定小圆点 + 一块滑动的白色胶囊。
-/// 切换时胶囊以弹簧滑过去，途中带一点横向拉伸回弹；点击可来回切换。
+/// 封面 / 歌词分页指示器：两个等大的小圆点，当前页白色、另一页灰；点击可来回切换。
 final class DotsView: UIView {
     var onSelect: ((Int) -> Void)?
     var page = 0 {
         didSet {
             guard oldValue != page else { return }
-            animateThumb(from: oldValue, to: page)
+            updateDots(animated: true)
         }
     }
     private let d0 = UIView()
     private let d1 = UIView()
-    private let thumb = UIView()
-    private var slotCenters: [CGPoint] = [.zero, .zero]
+    private let dotSize: CGFloat = 6
+    private let gap: CGFloat = 20
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         for d in [d0, d1] {
-            d.backgroundColor = UIColor.white.withAlphaComponent(0.30)
-            d.layer.cornerRadius = 3
+            d.backgroundColor = inactiveColor
+            d.layer.cornerRadius = dotSize / 2
             d.layer.cornerCurve = .continuous
             d.isUserInteractionEnabled = false
             addSubview(d)
         }
-        thumb.backgroundColor = .white
-        thumb.layer.cornerRadius = 3
-        thumb.layer.cornerCurve = .continuous
-        thumb.layer.shadowColor = UIColor.white.cgColor
-        thumb.layer.shadowOpacity = 0.4
-        thumb.layer.shadowRadius = 6
-        thumb.layer.shadowOffset = .zero
-        thumb.isUserInteractionEnabled = false
-        addSubview(thumb)
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
     }
     required init?(coder: NSCoder) { fatalError("init(coder:)") }
@@ -48,42 +38,30 @@ final class DotsView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let h: CGFloat = 6
-        let y = (bounds.height - h) / 2
         let mid = bounds.width / 2
-        let c0 = CGPoint(x: mid - 13, y: bounds.height / 2)
-        let c1 = CGPoint(x: mid + 13, y: bounds.height / 2)
-        slotCenters = [c0, c1]
-        d0.frame = CGRect(x: c0.x - 3, y: y, width: 6, height: h)
-        d1.frame = CGRect(x: c1.x - 3, y: y, width: 6, height: h)
-        thumb.bounds = CGRect(x: 0, y: 0, width: 20, height: h)
-        thumb.center = slotCenters[min(1, max(0, page))]
-        thumb.layer.cornerRadius = h / 2
-        // 选中点被滑块盖住，另一个保持常亮
-        d0.alpha = page == 0 ? 0 : 1
-        d1.alpha = page == 1 ? 0 : 1
+        let y = (bounds.height - dotSize) / 2
+        d0.frame = CGRect(x: mid - gap / 2 - dotSize / 2, y: y, width: dotSize, height: dotSize)
+        d1.frame = CGRect(x: mid + gap / 2 - dotSize / 2, y: y, width: dotSize, height: dotSize)
+        d0.layer.cornerRadius = dotSize / 2
+        d1.layer.cornerRadius = dotSize / 2
+        applyColors()
     }
 
-    private func animateThumb(from old: Int, to new: Int) {
-        guard slotCenters.count == 2, bounds.width > 0 else {
-            setNeedsLayout()
-            return
-        }
-        let target = slotCenters[min(1, max(0, new))]
-        thumb.layer.removeAnimation(forKey: "slide")
-        let stretch = CAKeyframeAnimation(keyPath: "transform.scale.x")
-        stretch.values = [1.0, 1.42, 0.94, 1.0]
-        stretch.keyTimes = [0, 0.42, 0.78, 1]
-        stretch.duration = 0.46
-        stretch.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        thumb.layer.add(stretch, forKey: "slide")
-        UIView.animate(withDuration: 0.48, delay: 0, usingSpringWithDamping: 0.74, initialSpringVelocity: 0.4,
-                       options: [.allowUserInteraction, .beginFromCurrentState]) {
-            self.thumb.center = target
-        }
-        UIView.animate(withDuration: 0.24, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
-            self.d0.alpha = new == 0 ? 0 : 1
-            self.d1.alpha = new == 1 ? 0 : 1
+    private let inactiveColor = UIColor(white: 0.62, alpha: 1)
+
+    private func applyColors() {
+        // 两个点始终保持同样大小，只用颜色区分当前页：当前页白色，另一页偏灰
+        d0.backgroundColor = page == 0 ? .white : inactiveColor
+        d1.backgroundColor = page == 1 ? .white : inactiveColor
+        d0.transform = .identity
+        d1.transform = .identity
+    }
+
+    private func updateDots(animated: Bool) {
+        guard bounds.width > 0 else { setNeedsLayout(); return }
+        guard animated else { applyColors(); return }
+        UIView.animate(withDuration: 0.22, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.applyColors()
         }
         Haptic.light()
     }
@@ -115,7 +93,7 @@ final class SeekControl: UIView {
         fill.backgroundColor = .white
         fill.isUserInteractionEnabled = false
         fill.layer.masksToBounds = true
-        fillGradient.colors = [UIColor.white.cgColor, UIColor(hex: 0xFFD6D8).cgColor]
+        fillGradient.colors = [UIColor.white.cgColor, UIColor(hex: 0xD9D9D9).cgColor]
         fillGradient.startPoint = CGPoint(x: 0, y: 0.5)
         fillGradient.endPoint = CGPoint(x: 1, y: 0.5)
         fill.layer.addSublayer(fillGradient)
@@ -328,14 +306,14 @@ final class CoverPageView: UIView {
         super.init(frame: frame)
         clipsToBounds = false
 
-        wrap.backgroundColor = UIColor(hex: 0x242430)
+        wrap.backgroundColor = UIColor(hex: 0x242424)
         wrap.layer.cornerCurve = .continuous
         wrap.layer.shadowColor = UIColor.black.cgColor
         wrap.layer.shadowOpacity = 0.35
         wrap.layer.shadowRadius = 22
         wrap.layer.shadowOffset = CGSize(width: 0, height: 18)
         addSubview(wrap)
-        bgGradient.colors = [UIColor(hex: 0x30303F).cgColor, UIColor(hex: 0x191922).cgColor]
+        bgGradient.colors = [UIColor(hex: 0x2C2C2E).cgColor, UIColor(hex: 0x181818).cgColor]
         bgGradient.startPoint = CGPoint(x: 0, y: 0)
         bgGradient.endPoint = CGPoint(x: 1, y: 1)
         wrap.layer.insertSublayer(bgGradient, at: 0)
@@ -440,7 +418,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(hex: 0x15151A)
+        view.backgroundColor = .darkBase
         modalPresentationCapturesStatusBarAppearance = true
 
         bgImageView.contentMode = .scaleAspectFill
@@ -448,10 +426,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         view.addSubview(bgImageView)
         blurView.isUserInteractionEnabled = false
         view.addSubview(blurView)
-        // 随封面主色变化的氛围渐变，夹在毛玻璃和暗角之间
+        // 随封面明暗变化的灰白氛围光（配色跟随黑白图标，不再带封面色相）
         ambient.isUserInteractionEnabled = false
-        ambient.gradient.colors = [UIColor.accent.withAlphaComponent(0.42).cgColor,
-                                   UIColor.accent.withAlphaComponent(0.12).cgColor,
+        ambient.gradient.colors = [UIColor(white: 0.92, alpha: 0.20).cgColor,
+                                   UIColor(white: 0.92, alpha: 0.06).cgColor,
                                    UIColor.clear.cgColor]
         ambient.gradient.locations = [0, 0.55, 1]
         ambient.gradient.startPoint = CGPoint(x: 0.5, y: 0)
@@ -847,8 +825,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         guard let song = song else { return }
         nameLabel.text = song.name
         artistLabel.text = song.artist.isEmpty ? "未知歌手" : song.artist
-        // 先回到默认主色，等封面算完主色再平滑过渡过去
-        applyAmbient(.accent, strength: 0.7)
+        // 先回到默认灰白光，等封面算完明暗再平滑过渡过去
+        applyAmbient(UIColor(white: 0.92, alpha: 1), strength: 0.6)
         Services.loadCover(for: song, into: coverImage, size: 1024) { [weak self] ok in
             guard let self = self, ok, self.shownSongKey == song.key else { return }
             self.updateAmbient(for: self.coverImage.image)
@@ -877,11 +855,11 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     private func applyAmbient(_ color: UIColor, strength: CGFloat = 1.0) {
         var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         guard color.getHue(&h, saturation: &s, brightness: &b, alpha: &a) else { return }
-        let sat = min(1, max(0.3, s * 1.25))
-        let bri = min(0.85, max(0.34, b * 1.05))
-        let tint = UIColor(hue: h, saturation: sat, brightness: bri, alpha: 1)
-        let colors = [tint.withAlphaComponent(0.52 * strength).cgColor,
-                      tint.withAlphaComponent(0.16 * strength).cgColor,
+        // 只借用封面的明暗做灰白光晕，饱和度压到 0，保持黑白单色
+        let white = min(0.94, max(0.64, b * 1.1))
+        let tint = UIColor(white: white, alpha: 1)
+        let colors = [tint.withAlphaComponent(0.24 * strength).cgColor,
+                      tint.withAlphaComponent(0.07 * strength).cgColor,
                       UIColor.clear.cgColor]
         let anim = CABasicAnimation(keyPath: "colors")
         anim.fromValue = ambient.gradient.colors
@@ -895,7 +873,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     private func refreshFav(_ song: Song) {
         let on = Store.shared.isFav(song)
         favButton.setTitle(on ? "♥" : "♡", for: .normal)
-        favButton.setTitleColor(on ? .accent : .white, for: .normal)
+        favButton.setTitleColor(on ? .white : UIColor(white: 1, alpha: 0.55), for: .normal)
     }
 
     private func toggleFav() {
@@ -1246,6 +1224,107 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         default:
             break
         }
+    }
+}
+
+
+// MARK: - 播放页转场动画
+
+/// 从底部迷你播放器进入播放页：整页从下方轻轻放大、圆角展开并淡入，首页在后面略微缩小；
+/// 关闭时反向收回。使用弹簧曲线，避免系统默认生硬的整页滑入。
+final class PlayerTransitionAnimator: NSObject, UIViewControllerAnimatedTransitioning {
+    let isPresenting: Bool
+    init(isPresenting: Bool) {
+        self.isPresenting = isPresenting
+        super.init()
+    }
+
+    func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval {
+        isPresenting ? 0.52 : 0.34
+    }
+
+    func animateTransition(using ctx: UIViewControllerContextTransitioning) {
+        let container = ctx.containerView
+        if isPresenting {
+            guard let toVC = ctx.viewController(forKey: .to),
+                  let fromVC = ctx.viewController(forKey: .from),
+                  let toView = ctx.view(forKey: .to) else {
+                ctx.completeTransition(false)
+                return
+            }
+            var finalFrame = ctx.finalFrame(for: toVC)
+            if finalFrame.isEmpty { finalFrame = container.bounds }
+            toView.frame = finalFrame
+            toView.layoutIfNeeded()
+            container.addSubview(toView)
+
+            let h = max(1, finalFrame.height)
+            toView.layer.cornerCurve = .continuous
+            toView.layer.masksToBounds = true
+            toView.layer.cornerRadius = 34
+            toView.alpha = 0
+            toView.transform = CGAffineTransform(translationX: 0, y: h * 0.09)
+                .scaledBy(x: 0.94, y: 0.94)
+            fromVC.view.transform = .identity
+            fromVC.view.layer.cornerCurve = .continuous
+
+            let animator = UIViewPropertyAnimator(duration: 0.5, dampingRatio: 0.86) {
+                toView.transform = .identity
+                toView.alpha = 1
+                toView.layer.cornerRadius = 0
+                fromVC.view.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
+            }
+            animator.addCompletion { _ in
+                toView.layer.masksToBounds = false
+                toView.layer.cornerRadius = 0
+                toView.transform = .identity
+                fromVC.view.transform = .identity
+                ctx.completeTransition(!ctx.transitionWasCancelled)
+            }
+            animator.startAnimation()
+        } else {
+            guard let fromVC = ctx.viewController(forKey: .from),
+                  let toVC = ctx.viewController(forKey: .to),
+                  let fromView = ctx.view(forKey: .from) else {
+                ctx.completeTransition(false)
+                return
+            }
+            if let toView = ctx.view(forKey: .to) {
+                if toView.superview == nil {
+                    container.insertSubview(toView, belowSubview: fromView)
+                }
+                toView.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
+                UIView.animate(withDuration: 0.34, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+                    toView.transform = .identity
+                }
+            }
+            let h = max(1, fromView.bounds.height)
+            fromView.layer.cornerCurve = .continuous
+            fromView.layer.masksToBounds = true
+            UIView.animate(withDuration: 0.34, delay: 0, options: [.allowUserInteraction, .curveEaseIn]) {
+                fromView.transform = CGAffineTransform(translationX: 0, y: h * 0.94).scaledBy(x: 0.96, y: 0.96)
+                fromView.alpha = 0
+                fromView.layer.cornerRadius = 34
+            } completion: { _ in
+                fromView.layer.masksToBounds = false
+                fromView.layer.cornerRadius = 0
+                fromView.transform = .identity
+                fromView.alpha = 1
+                _ = toVC
+                ctx.completeTransition(!ctx.transitionWasCancelled)
+            }
+        }
+    }
+}
+
+extension PlayerViewController: UIViewControllerTransitioningDelegate {
+    func animationController(forPresented presented: UIViewController, presenting: UIViewController,
+                             source: UIViewController) -> UIViewControllerAnimatedTransitioning? {
+        PlayerTransitionAnimator(isPresenting: true)
+    }
+
+    func animationController(forDismissed dismissed: UIViewController) -> UIViewControllerAnimatedTransitioning? {
+        PlayerTransitionAnimator(isPresenting: false)
     }
 }
 

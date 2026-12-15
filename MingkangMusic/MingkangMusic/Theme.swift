@@ -7,24 +7,25 @@ extension UIColor {
         let b = CGFloat(hex & 0xFF) / 255.0
         self.init(red: r, green: g, blue: b, alpha: alpha)
     }
-    static let page = UIColor(hex: 0xF7F7FA)
+    // 整体配色跟随 App 图标：白底黑图案的极简单色系，主色用墨黑，渐变只走黑灰
+    static let page = UIColor(hex: 0xF6F6F6)
     static let card = UIColor(hex: 0xFFFFFF)
     static let ink = UIColor(hex: 0x1C1C1E)
     static let inkStrong = UIColor(hex: 0x000000)
     static let sub = UIColor(hex: 0x8E8E93)
     static let faint = UIColor(hex: 0xC7C7CC)
     static let lyricIdle = UIColor(hex: 0xAEAEB2)
-    static let hair = UIColor(hex: 0xEBEBF0)
-    static let line = UIColor(hex: 0xE5E5EA)
-    static let soft = UIColor(hex: 0xF2F2F7)
-    static let accent = UIColor(hex: 0xFC3C44)
-    static let accentSoft = UIColor(hex: 0xFF7A6B)
-    static let accentDeep = UIColor(hex: 0xE22D3A)
-    static let pill = UIColor(hex: 0xFFE9EA)
-    static let green = UIColor(hex: 0x34C759)
-    static let indigo = UIColor(hex: 0x5E5CE6)
-    static let amber = UIColor(hex: 0xFF9F0A)
-    static let darkBase = UIColor(hex: 0x15151A)
+    static let hair = UIColor(hex: 0xE8E8E8)
+    static let line = UIColor(hex: 0xE5E5E5)
+    static let soft = UIColor(hex: 0xF1F1F1)
+    static let accent = UIColor(hex: 0x111111)
+    static let accentSoft = UIColor(hex: 0x3C3C3E)
+    static let accentDeep = UIColor(hex: 0x000000)
+    static let pill = UIColor(hex: 0xECECEC)
+    static let green = UIColor(hex: 0x6E6E73)
+    static let indigo = UIColor(hex: 0x48484A)
+    static let amber = UIColor(hex: 0x8E8E93)
+    static let darkBase = UIColor(hex: 0x121212)
 }
 
 /// 统一触感反馈，避免各处重复创建 generator。

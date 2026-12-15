@@ -22,7 +22,7 @@ func mkField(placeholder: String, secure: Bool = false, padLeft: CGFloat = 16) -
         UIView.animate(withDuration: 0.2, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
             f?.backgroundColor = .white
         }
-        f?.layer.borderColor = UIColor.accent.withAlphaComponent(0.5).cgColor
+        f?.layer.borderColor = UIColor.accent.withAlphaComponent(0.35).cgColor
     }, for: .editingDidBegin)
     f.addAction(UIAction { [weak f] _ in
         UIView.animate(withDuration: 0.2, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
@@ -47,7 +47,7 @@ final class GradientButton: ClosureButton {
         backgroundColor = .clear
         layer.insertSublayer(gradientLayer, at: 0)
         layer.shadowColor = UIColor.accent.cgColor
-        layer.shadowOpacity = 0.28
+        layer.shadowOpacity = 0.18
         layer.shadowRadius = 14
         layer.shadowOffset = CGSize(width: 0, height: 7)
         layer.masksToBounds = false
