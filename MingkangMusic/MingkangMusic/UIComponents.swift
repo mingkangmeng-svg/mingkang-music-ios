@@ -863,6 +863,12 @@ final class MiniPlayerView: UIView {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:)") }
 
+    /// 转场用：当前迷你播放器显示的封面图与其在指定坐标系里的位置
+    var coverImage: UIImage? { cover.image }
+    func coverFrame(in view: UIView) -> CGRect {
+        cover.convert(cover.bounds, to: view)
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         let w = bounds.width, h = bounds.height

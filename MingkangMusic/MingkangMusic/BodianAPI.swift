@@ -38,7 +38,8 @@ enum BodianAPI {
 
     static func call(_ host: String, _ path: String, params: [(String, String)] = [],
                      body: [String: Any]? = nil, method: String = "GET", signed: Bool,
-                     anonymous: Bool = false, state: AuthState? = nil) async throws -> [String: Any] {
+                     anonymous: Bool = false, state: AuthState? = nil,
+                     timeout: TimeInterval = 15) async throws -> [String: Any] {
         let st = state ?? currentState()
         var q = params
         q.append(("uid", anonymous ? "-1" : (st.uid.isEmpty ? "-1" : st.uid)))
@@ -75,7 +76,7 @@ enum BodianAPI {
             headers["token"] = st.token
         }
         let (d, resp) = try await HTTP.data(url: url, method: method, headers: headers,
-                                            body: (bodyText.isEmpty || method == "GET") ? nil : bodyText.data(using: .utf8), timeout: 15)
+                                            body: (bodyText.isEmpty || method == "GET") ? nil : bodyText.data(using: .utf8), timeout: timeout)
         if resp.statusCode >= 400 { throw HTTPError("HTTP \(resp.statusCode)") }
         guard let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else {
             throw HTTPError("Bodian 响应无法解析")
@@ -112,8 +113,69 @@ enum BodianAPI {
         return normList(list)
     }
 
-    static func recommend() async throws -> [Song] {
-        let j = try await call(API_HOST, "/api/service/music/recommendList", method: "GET", signed: false)
+    /// 波点推荐接口单次只返回 6 首左右，且每次请求返回的歌曲不同。
+    /// 首页一次要推 30 首：小并发分批请求（并发过高时服务端会返回同一批），
+    /// 按批次顺序合并去重，凑满 `count` 首即止。
+    static func recommend(count: Int = 30) async throws -> [Song] {
+        let batchSize = 4
+        let maxWaves = 5
+        var collected: [Song] = []
+        var seen = Set<String>()
+        var anySuccess = false
+
+        for wave in 0..<maxWaves {
+            if collected.count >= count { break }
+            if Task.isCancelled { throw CancellationError() }
+
+            let batch: [(index: Int, songs: [Song]?)] = await withTaskGroup(of: (Int, [Song]?).self) { group in
+                for i in 0..<batchSize {
+                    group.addTask { () -> (Int, [Song]?) in
+                        do {
+                            let songs = try await BodianAPI.recommendOnce(timeout: 10)
+                            return (i, songs)
+                        } catch {
+                            return (i, nil)
+                        }
+                    }
+                }
+                var out: [(Int, [Song]?)] = []
+                for await item in group { out.append(item) }
+                return out.sorted { $0.0 < $1.0 }.map { (index: $0.0, songs: $0.1) }
+            }
+
+            var addedThisWave = 0
+            var okThisWave = 0
+            for entry in batch {
+                guard let songs = entry.songs else { continue }
+                okThisWave += 1
+                anySuccess = true
+                for s in songs {
+                    let k = seenKey(s)
+                    if seen.contains(k) { continue }
+                    seen.insert(k)
+                    collected.append(s)
+                    addedThisWave += 1
+                    if collected.count >= count { break }
+                }
+                if collected.count >= count { break }
+            }
+            if okThisWave == 0 {
+                // 第一波就全部失败说明没网 / 接口不可用，直接抛出交给上层走本地推荐
+                if wave == 0 { throw HTTPError("波点推荐获取失败") }
+                break
+            }
+            // 整波都是重复歌曲（短时缓存）：稍等一下再取下一波
+            if addedThisWave == 0 {
+                try? await Task.sleep(nanoseconds: 280_000_000)
+            }
+        }
+        guard anySuccess, !collected.isEmpty else { throw HTTPError("波点推荐获取失败") }
+        return Array(collected.prefix(count))
+    }
+
+    private static func recommendOnce(timeout: TimeInterval = 10) async throws -> [Song] {
+        let j = try await call(API_HOST, "/api/service/music/recommendList", method: "GET",
+                               signed: false, timeout: timeout)
         if let arr = j["data"] as? [[String: Any]] { return normList(arr) }
         let d = j.dict("data")
         var list = d.arr("list")

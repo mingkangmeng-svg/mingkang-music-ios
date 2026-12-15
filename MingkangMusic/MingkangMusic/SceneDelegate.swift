@@ -15,7 +15,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
-        // 回到应用内：收回交给系统的 Now Playing 信息，灵动岛不再显示媒体卡片
+        // 回到应用内：立刻清空 Now Playing 信息，灵动岛 / 锁屏媒体卡片随之收起，
+        // 避免在 App 内常驻灵动岛。
         Player.shared.setNowPlayingVisible(false)
         // 自动清理 15 天以上没有播放过的歌曲缓存，已下载歌曲不受影响
         CacheManager.shared.autoCleanExpiredIfNeeded(playingPath: Player.shared.currentLocalPlaybackPath)
@@ -25,8 +26,15 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
     }
 
+    func sceneWillResignActive(_ scene: UIScene) {
+        // 即将离开 App（锁屏 / 控制中心 / 切换多任务）：立即完整发布媒体信息，
+        // 系统把本 App 作为 Now Playing App，锁屏 / 灵动岛卡片可点击打开 App。
+        Player.shared.setNowPlayingVisible(true)
+    }
+
     func sceneDidEnterBackground(_ scene: UIScene) {
-        // 退出应用 / 锁屏后才发布现在播放信息：锁屏、控制中心、灵动岛这时才出现
+        // 再次确认发布（幂等）：退出应用 / 锁屏后锁屏、控制中心、灵动岛显示媒体卡片，
+        // 在 App 外点击灵动岛 / 锁屏卡片即可回到本 App。
         Player.shared.setNowPlayingVisible(true)
         // 状态写入是防抖异步的，退到后台时立即落盘
         Store.shared.flush()
@@ -40,6 +48,8 @@ final class NavController: UINavigationController, UIGestureRecognizerDelegate, 
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        // 播放页展开 / 收起时首页会缩放露出后面，这里给导航容器铺上同款页面底色，避免露出黑边
+        view.backgroundColor = .page
         setNavigationBarHidden(true, animated: false)
         delegate = self
         interactivePopGestureRecognizer?.delegate = self

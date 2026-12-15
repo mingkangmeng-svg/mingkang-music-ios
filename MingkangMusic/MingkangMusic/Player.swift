@@ -217,10 +217,10 @@ final class Player {
     /// 否则系统正在生成新封面的模糊背景时又被整份 nowPlayingInfo（连带封面）刷新打断，背景过渡会卡顿。
     private var artworkLockUntil: TimeInterval = 0
     private var lyricPublishDeferred = false
-    /// 是否允许向系统提交 Now Playing 信息（锁屏 / 控制中心 / 灵动岛来源）。
-    /// 退到后台 / 锁屏才完整发布；前台保留 App 的 Now Playing 身份但不再刷新内容：
-    /// 之前前台一律清空（nowPlayingInfo = nil + playbackState = .stopped），
-    /// 系统就认不出「谁是当前正在播放的 App」，点灵动岛只展开、不激活 App。
+    /// 是否允许向系统提交 Now Playing 信息（锁屏 / 控制中心 / 灵动岛的媒体卡片来源）。
+    /// 只有 App 退到后台 / 锁屏等「App 外」状态才发布；在 App 内一律不写并主动清空，
+    /// 这样灵动岛不会在 App 内常驻媒体卡片。退到后台时由 SceneDelegate 重新完整发布，
+    /// 系统据此把本 App 认作 Now Playing App，App 外点击灵动岛 / 锁屏卡片即可打开 App。
     private var publishNowPlaying = false
     /// 上一次真正写进 MPNowPlayingInfoCenter 的字典。
     /// 不再每次从系统读回来当基底：系统会复制 / 规范化其中的对象（尤其 MPMediaItemArtwork），
@@ -231,25 +231,8 @@ final class Player {
     private var lyricSongKey = ""
     private var lyricLoadTask: Task<Void, Never>?
 
-    /// 当前是否接着会把 Now Playing 信息显示出来的外部设备（AirPlay / 车机）。
-    /// 这些接收端读的是 MPNowPlayingInfoCenter，而不是 AVPlayerItem.externalMetadata
-    /// （音频走系统路由时 externalMetadata 根本不会送到接收端），所以只要接着它们，
-    /// 即使 App 在前台也必须发布，否则接收端一直显示「未知音频」。
-    private var hasExternalDisplayRoute: Bool {
-        AVAudioSession.sharedInstance().currentRoute.outputs.contains { port in
-            switch port.portType {
-            case .airPlay, .carAudio:
-                return true
-            default:
-                return false
-            }
-        }
-    }
-
-    /// 真正决定要不要发布完整信息：后台 / 锁屏，或者接着 AirPlay / 车机
-    private var shouldPublishNowPlaying: Bool {
-        publishNowPlaying || hasExternalDisplayRoute
-    }
+    /// 是否向系统发布完整的 Now Playing 信息（仅后台 / 锁屏时）
+    private var shouldPublishNowPlaying: Bool { publishNowPlaying }
 
     private init() {
         av.volume = Float(max(0, min(1, Store.shared.state.settings.volume)))
@@ -368,11 +351,11 @@ final class Player {
                         self.postState()
                     }
                 }
-                // 路由变化可能发生在 sceneDidBecomeActive 之后，所以这里要按「当前路由」重新决定：
-                // 接着 AirPlay / 车机 → 必须立刻把歌名 / 封面 / 歌词发过去（接收端读的是 nowPlayingInfo，
-                // 之前这里一律清空，AirPlay 端就长期停在「未知音频」）。
-                // 没有外部显示设备 → 只保留身份、不清空：清空会让系统认不出当前播放的 App，
-                // 点灵动岛 / 锁屏标题就无法把 App 激活回来。
+                // 路由变化后补发播放项元数据（AirPlay / 车机走 AVPlayerItem.externalMetadata 也能拿到歌名封面）；
+                // 只有处于后台发布状态时才重发 nowPlayingInfo，避免前台把灵动岛媒体卡片带出来。
+                if let song = self.currentSong {
+                    self.applyExternalMetadata(for: song)
+                }
                 if self.shouldPublishNowPlaying {
                     // republishMetadata 内部会 force 写入；这里的 0.6 秒去重保留，
                     // 避免路由变化连发多条通知时反复重设元数据
@@ -991,17 +974,24 @@ final class Player {
 
     // MARK: - 锁屏信息
 
-    /// 根据前后台切换系统媒体信息：后台 / 锁屏时重新完整发布；前台只保留身份、不再刷新内容。
-    /// 例外：接着 AirPlay / 车机时前台也要完整发布——这些接收端读的就是 nowPlayingInfo，
-    /// 前台不更新会让它们一直停在「未知音频」。
+    /// 根据前后台切换系统媒体信息：
+    /// - 退到后台 / 锁屏：重新激活音频会话并完整发布歌名、封面、进度与播放状态，
+    ///   让系统把本 App 识别为当前 Now Playing App（App 外点击灵动岛 / 锁屏卡片才会打开 App）；
+    /// - 回到 App 内：立刻清空 nowPlayingInfo 并把 playbackState 置为 stopped，
+    ///   灵动岛 / 锁屏的媒体卡片随之收起，解决「App 内显示灵动岛」的问题。
     func setNowPlayingVisible(_ visible: Bool) {
         publishNowPlaying = visible
-        updateNowPlaying(forceElapsed: true, force: true)
+        if visible {
+            if av.currentItem != nil { activateSession() }
+            if let song = currentSong { applyExternalMetadata(for: song) }
+            updateNowPlaying(forceElapsed: true, force: true)
+            syncLikeCommandState()
+        } else {
+            clearNowPlaying()
+        }
     }
 
-    /// 彻底注销 Now Playing 身份：只在真的没有歌在播（停止 / 队列清空）时调用。
-    /// 前台绝对不能调用——清空 nowPlayingInfo 并把 playbackState 设成 .stopped，
-    /// 系统就认不出「谁是当前正在播放的 App」，点灵动岛 / 锁屏标题只会展开、不会激活 App。
+    /// 注销 Now Playing 媒体卡片：清空 nowPlayingInfo 并把 playbackState 置为 stopped。
     private func clearNowPlaying() {
         let center = MPNowPlayingInfoCenter.default()
         if center.nowPlayingInfo != nil { center.nowPlayingInfo = nil }
@@ -1012,13 +1002,12 @@ final class Player {
     private func updateNowPlaying(durationOverride: Double? = nil, elapsedOverride: Double? = nil,
                                   forceElapsed: Bool = false, force: Bool = false) {
         guard let song = currentSong else {
-            // 真的没有歌在播才注销身份
             clearNowPlaying()
             return
         }
-        // 前台且没有接外部显示设备：保留已有的 Now Playing 身份，但不再刷新内容。
-        // 这样系统始终知道「是谁在播」，点灵动岛 / 锁屏标题能把 App 激活回来。
-        if !shouldPublishNowPlaying && !publishedInfo.isEmpty { return }
+        // 前台（App 内）一律不向系统写 nowPlayingInfo：否则系统会认为有正在播放的媒体，
+        // 在灵动岛常驻媒体卡片。后台发布由 setNowPlayingVisible(true) 触发。
+        guard shouldPublishNowPlaying else { return }
         // 以自己上一次写入的字典为基底，不再从系统读回（系统会复制 / 规范化其中的对象，
         // 读回来比较几乎永远不相等，会导致每次刷新都整份重写、连带封面被系统重新处理）。
         var info = publishedInfo

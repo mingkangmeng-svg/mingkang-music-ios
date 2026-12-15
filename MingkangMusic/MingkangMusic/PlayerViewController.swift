@@ -438,8 +438,20 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     private var lyricAutoScrollPaused = false
     private var lyricResumeWork: DispatchWorkItem?
     private var edgeBack: UIScreenEdgePanGestureRecognizer!
+    private var dismissPan: UIPanGestureRecognizer!
     /// 播放页关闭后回调（刷新首页迷你播放器等）
     var onClosed: (() -> Void)?
+    /// 从首页迷你播放器进入时的来源几何：供展开 / 收回转场做「播放岛 → 播放页」的连续动画
+    var transitionSourceFrame: CGRect = .zero
+    var transitionSourceCoverFrame: CGRect = .zero
+    var transitionSourceCoverImage: UIImage?
+
+    /// 播放页封面在指定坐标系里的位置（转场动画用）
+    func transitionCoverRect(in target: UIView) -> CGRect {
+        self.view.layoutIfNeeded()
+        coverPage.layoutIfNeeded()
+        return coverPage.wrap.convert(coverPage.wrap.bounds, to: target)
+    }
 
     /// 圆体字体：数字与英文用 SF Rounded 更有温度，中文自动回落到苹方对应字重
     private static func roundedFont(_ size: CGFloat, weight: UIFont.Weight, monoDigits: Bool = false) -> UIFont {
@@ -513,7 +525,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         lyricPage.clipsToBounds = true
         // 歌词上下边缘渐隐，滚动时不会被硬切掉
         lyricMask.colors = [UIColor.clear.cgColor, UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
-        lyricMask.locations = [0, 0.1, 0.84, 1]
+        lyricMask.locations = [0, 0.16, 0.74, 1]
         lyricPage.layer.mask = lyricMask
         pager.addSubview(lyricPage)
         lyricScroll.showsVerticalScrollIndicator = false
@@ -547,6 +559,13 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         edgeBack.edges = .left
         view.addGestureRecognizer(edgeBack)
         swipeR.require(toFail: edgeBack)
+        // 下拉收起：Apple Music 式跟手向下拖动，卡片缩小圆角化并露出首页
+        dismissPan = UIPanGestureRecognizer(target: self, action: #selector(handleDismissPan(_:)))
+        dismissPan.maximumNumberOfTouches = 1
+        dismissPan.delegate = self
+        view.addGestureRecognizer(dismissPan)
+        // 歌词页滚到顶部时，向下拖优先交给收起手势；其余方向仍归歌词滚动
+        lyricScroll.panGestureRecognizer.require(toFail: dismissPan)
         // 歌词滚动不能抢走左边缘的侧滑返回；封面页与歌词页共用同一条返回逻辑
         lyricScroll.panGestureRecognizer.require(toFail: edgeBack)
 
@@ -625,6 +644,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         view.addSubview(nextButton)
 
         NotificationCenter.default.addObserver(self, selector: #selector(playerChanged), name: .playerState, object: nil)
+        // 从迷你播放器进入时先拿迷你封面占位，避免转场结束的一瞬间封面空白
+        if coverImage.image == nil, let seed = transitionSourceCoverImage {
+            coverImage.image = seed
+        }
         refreshFromPlayer()
     }
 
@@ -871,6 +894,12 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             self.updateAmbient(for: image)
             self.applyBackdrop(image)
         }
+        // 高清封面还在加载时用迷你播放器那张封面垫底（也作为模糊背景），转场与打开首帧都不会空白
+        if coverImage.image == nil, let seed = transitionSourceCoverImage {
+            coverImage.image = seed
+            updateAmbient(for: seed)
+            applyBackdrop(seed)
+        }
         refreshFav(song)
         loadLyrics(for: song)
         lastSec = -1
@@ -1058,8 +1087,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             l.textAlignment = .center
             l.numberOfLines = 0
             l.lineBreakMode = .byWordWrapping
-            l.alpha = 0.42
-            l.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+            l.alpha = isTrans ? 0.34 : 0.38
+            let initialScale: CGFloat = isTrans ? 0.88 : 0.93
+            l.transform = CGAffineTransform(scaleX: initialScale, y: initialScale)
             l.onTap = { [weak self] in
                 Player.shared.seek(to: Double(line.ms) / 1000.0)
                 self?.lastSec = -1
@@ -1097,14 +1127,17 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
                 let isTrans = self.lyrics[i].isTranslation
                 let on = i == idx
                 let dist = abs(i - idx)
+                // 类 Apple Music 的焦点层次：当前行放大到 1.02 并高亮发光，
+                // 其余行随距离逐渐缩小、变淡，整组变换用弹簧动画跟手滑动。
                 if isTrans {
-                    // 翻译行只做当前句的附属说明：不放大、不加光晕、不抢滚动焦点
                     let sameGroup = stamp >= 0 && self.lyrics[i].ms == stamp
-                    l.alpha = sameGroup ? 0.58 : CGFloat(max(0.24, 0.42 - 0.05 * Double(dist)))
-                    l.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+                    l.alpha = sameGroup ? 0.62 : CGFloat(max(0.18, 0.36 - 0.05 * Double(dist)))
+                    let s: CGFloat = sameGroup ? 0.90 : 0.86
+                    l.transform = CGAffineTransform(scaleX: s, y: s)
                 } else {
-                    l.alpha = on ? 1 : CGFloat(max(0.28, 0.58 - 0.07 * Double(dist)))
-                    l.transform = on ? .identity : CGAffineTransform(scaleX: 0.92, y: 0.92)
+                    l.alpha = on ? 1 : CGFloat(max(0.20, 0.54 - 0.085 * Double(max(0, dist - 1))))
+                    let s: CGFloat = on ? 1.02 : max(0.90, 0.94 - 0.012 * CGFloat(max(0, dist - 1)))
+                    l.transform = CGAffineTransform(scaleX: s, y: s)
                 }
                 // 当前行白色柔光：layer 阴影不会跟着 UIView.animate 走，单独补一段渐变
                 self.setLyricGlow(l, on: on && !isTrans)
@@ -1113,8 +1146,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         if lyricPage.isHidden || view.window == nil {
             apply()
         } else {
-            UIView.animate(withDuration: 0.38, delay: 0,
-                           options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut],
+            UIView.animate(withDuration: 0.52, delay: 0, usingSpringWithDamping: 0.82, initialSpringVelocity: 0.32,
+                           options: [.allowUserInteraction, .beginFromCurrentState],
                            animations: apply)
         }
         if idx >= 0 && idx < lyricLabels.count {
@@ -1123,17 +1156,17 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     }
 
     private func setLyricGlow(_ l: UILabel, on: Bool) {
-        let target: Float = on ? 0.26 : 0
+        let target: Float = on ? 0.32 : 0
         let layer = l.layer
         if layer.shadowOpacity == target { return }
         layer.shadowColor = UIColor.white.cgColor
-        layer.shadowRadius = 7
+        layer.shadowRadius = 9
         layer.shadowOffset = .zero
         if view.window != nil && !lyricPage.isHidden {
             let a = CABasicAnimation(keyPath: "shadowOpacity")
             a.fromValue = layer.presentation()?.shadowOpacity ?? layer.shadowOpacity
             a.toValue = target
-            a.duration = 0.38
+            a.duration = 0.46
             a.timingFunction = CAMediaTimingFunction(name: .easeOut)
             layer.add(a, forKey: "glow")
         }
@@ -1144,7 +1177,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         // 用户正在手动滑动（或刚松手在浏览别的段落）时不要抢滚动位置
         if lyricAutoScrollPaused { return }
         lyricStack.layoutIfNeeded()
-        let y = target.center.y - lyricScroll.bounds.height * 0.36
+        // 当前行固定在画面偏上的焦点位置，行切换时整页弹簧滚动把它送回这条基准线上
+        let y = target.center.y - lyricScroll.bounds.height * 0.34
         let minY = -lyricScroll.contentInset.top
         let maxY = max(minY, lyricScroll.contentSize.height - lyricScroll.bounds.height + lyricScroll.contentInset.bottom)
         let clamped = min(max(minY, y), maxY)
@@ -1152,8 +1186,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         let cur = lyricScroll.layer.presentation()?.bounds.origin.y ?? lyricScroll.contentOffset.y
         if abs(cur - clamped) < 0.5 { return }
         if animated && !lyricPage.isHidden && view.window != nil {
-            UIView.animate(withDuration: 0.55, delay: 0, usingSpringWithDamping: 0.92, initialSpringVelocity: 0,
-                           options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseInOut]) {
+            // 距离越远时长略长，阻尼偏低带一点 Apple Music 式的弹性收尾
+            let duration = min(0.78, max(0.48, 0.44 + Double(abs(clamped - cur)) / 900))
+            UIView.animate(withDuration: duration, delay: 0, usingSpringWithDamping: 0.84, initialSpringVelocity: 0.18,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) {
                 self.lyricScroll.contentOffset = CGPoint(x: 0, y: clamped)
             }
         } else {
@@ -1180,7 +1216,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             }
         }
         lyricResumeWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6, execute: work)
     }
 
     private func resumeLyricAutoScroll(animated: Bool) {
@@ -1307,6 +1343,19 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     @objc private func swipedLeft() { if page == 0 { showPage(1) } }
     @objc private func swipedRight() { if page == 1 { showPage(0) } }
 
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === dismissPan else { return true }
+        let v = dismissPan.velocity(in: view)
+        // 只响应明显的向下拖动，避免和左右翻页 / 点击冲突
+        guard v.y > 140, v.y > abs(v.x) * 1.35 else { return false }
+        // 歌词页只有滚到顶部时才允许下拉关闭，其余情况交给歌词滚动
+        if page == 1 {
+            let top = -lyricScroll.contentInset.top
+            guard lyricScroll.contentOffset.y <= top + 2 else { return false }
+        }
+        return true
+    }
+
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         if gestureRecognizer === lyricBlankTap {
             return !(touch.view is UILabel)
@@ -1318,15 +1367,94 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         dismiss(animated: true) { [weak self] in self?.onClosed?() }
     }
 
+    // MARK: home backdrop
+
+    private var homeBackdrop: UIView? { presentingViewController?.view }
+
+    /// 播放页打开期间首页退后缩小并压暗；拖拽返回时随进度从 0 → 1 恢复
+    private func applyHomeBackdrop(_ progress: CGFloat) {
+        let p = min(1, max(0, progress))
+        let s = 0.94 + 0.06 * p
+        homeBackdrop?.transform = CGAffineTransform(scaleX: s, y: s)
+        homeBackdrop?.alpha = 0.86 + 0.14 * p
+    }
+
+    private func resetHomeBackdrop() {
+        homeBackdrop?.transform = .identity
+        homeBackdrop?.alpha = 1
+    }
+
+    /// 跟手结束时把播放页恢复原样
+    private func resetPlayerCard() {
+        view.transform = .identity
+        view.layer.cornerRadius = 0
+        view.layer.shadowOpacity = 0
+        view.layer.masksToBounds = false
+    }
+
+    // MARK: interactive dismiss
+
+    /// 下拉收起：整页跟手下移、缩小并出现大圆角，首页从后面放大浮现；
+    /// 超过约 1/4 高度或速度够快就顺势滑出，否则弹簧归位（类 Apple Music）。
+    @objc private func handleDismissPan(_ g: UIPanGestureRecognizer) {
+        let h = max(1, view.bounds.height)
+        let ty = max(0, g.translation(in: view).y)
+        let progress = min(1, ty / (h * 0.34))
+        func apply(_ value: CGFloat) {
+            let p = min(1, max(0, value))
+            let s = 1 - 0.1 * p
+            view.transform = CGAffineTransform(translationX: 0, y: h * 0.12 * p).scaledBy(x: s, y: s)
+            view.layer.cornerRadius = 42 * p
+            view.layer.cornerCurve = .continuous
+            view.layer.masksToBounds = true
+            view.layer.shadowColor = UIColor.black.cgColor
+            view.layer.shadowOpacity = Float(0.24 * p)
+            view.layer.shadowRadius = 24
+            view.layer.shadowOffset = CGSize(width: 0, height: -8)
+            applyHomeBackdrop(p)
+        }
+        switch g.state {
+        case .began:
+            view.layer.removeAllAnimations()
+            apply(0)
+        case .changed:
+            apply(progress)
+        case .ended, .cancelled:
+            let vy = g.velocity(in: view).y
+            let projected = progress + (vy / h) * 0.55
+            if g.state == .ended && (projected > 0.28 || vy > 900) {
+                let duration = 0.24 * Double(max(0.35, 1 - progress)) + 0.1
+                UIView.animate(withDuration: duration, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
+                    apply(1)
+                }, completion: { _ in
+                    self.dismiss(animated: false) {
+                        self.resetPlayerCard()
+                        self.resetHomeBackdrop()
+                        self.onClosed?()
+                    }
+                })
+            } else {
+                UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.84, initialSpringVelocity: 0.25,
+                               options: [.allowUserInteraction, .beginFromCurrentState], animations: {
+                    apply(0)
+                }, completion: { _ in
+                    self.resetPlayerCard()
+                    self.applyHomeBackdrop(0)
+                })
+            }
+        default:
+            break
+        }
+    }
+
     /// 左边缘右滑返回：播放页整体跟手右移并出现圆角，下面的首页同时从缩小、变暗恢复；
     /// 松手超过 1/3 宽度或速度够快就滑出关闭，否则弹回。
     @objc private func edgeBackPanned(_ g: UIScreenEdgePanGestureRecognizer) {
         let w = max(1, view.bounds.width)
         let tx = max(0, g.translation(in: view).x)
         let p = min(1, tx / w)
-        let back = presentingViewController?.view
-        func apply(_ progress: CGFloat) {
-            let p = min(1, max(0, progress))
+        func apply(_ value: CGFloat) {
+            let p = min(1, max(0, value))
             view.transform = CGAffineTransform(translationX: w * p, y: 0)
             view.layer.cornerRadius = 38 * min(1, p * 3)
             // 拖动时左侧投出一道柔和阴影，层次更像一张被推开的卡片
@@ -1334,9 +1462,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             view.layer.shadowOpacity = Float(0.28 * p)
             view.layer.shadowRadius = 22
             view.layer.shadowOffset = CGSize(width: -8, height: 0)
-            let s = 0.92 + 0.08 * p
-            back?.transform = CGAffineTransform(scaleX: s, y: s)
-            back?.alpha = 0.55 + 0.45 * p
+            applyHomeBackdrop(p)
         }
         switch g.state {
         case .began:
@@ -1355,12 +1481,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
                     apply(1)
                 }, completion: { _ in
                     self.dismiss(animated: false) {
-                        self.view.transform = .identity
-                        self.view.layer.cornerRadius = 0
-                        self.view.layer.shadowOpacity = 0
-                        self.view.layer.masksToBounds = false
-                        back?.transform = .identity
-                        back?.alpha = 1
+                        self.resetPlayerCard()
+                        self.resetHomeBackdrop()
                         self.onClosed?()
                     }
                 })
@@ -1369,11 +1491,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
                                options: [.allowUserInteraction, .beginFromCurrentState], animations: {
                     apply(0)
                 }, completion: { _ in
-                    self.view.layer.cornerRadius = 0
-                    self.view.layer.shadowOpacity = 0
-                    self.view.layer.masksToBounds = false
-                    back?.transform = .identity
-                    back?.alpha = 1
+                    self.resetPlayerCard()
+                    self.applyHomeBackdrop(0)
                 })
             }
         default:
@@ -1382,20 +1501,29 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     }
 }
 
-
 // MARK: - 播放页转场动画
 
-/// 从底部迷你播放器进入播放页：整页从下方轻轻放大、圆角展开并淡入，首页在后面略微缩小；
-/// 关闭时反向收回。使用弹簧曲线，避免系统默认生硬的整页滑入。
+/// 首页迷你播放器 → 播放页（类 Apple Music 的展开动画）：
+/// 迷你播放器所在位置先长出一张深色圆角卡片并展开到整屏，迷你封面同时飞到播放页封面位置，
+/// 随后播放页内容（标题、控制、模糊背景）淡入显示；首页在后面轻微缩小压暗。
+/// 关闭时反向缩小收回，首页恢复。下拉返回是跟手交互，由播放页自己的手势驱动。
 final class PlayerTransitionAnimator: NSObject, UIViewControllerAnimatedTransitioning {
     let isPresenting: Bool
-    init(isPresenting: Bool) {
+    let sourceFrame: CGRect
+    let sourceCoverFrame: CGRect
+    let sourceCoverImage: UIImage?
+
+    init(isPresenting: Bool, sourceFrame: CGRect = .zero, sourceCoverFrame: CGRect = .zero,
+         sourceCoverImage: UIImage? = nil) {
         self.isPresenting = isPresenting
+        self.sourceFrame = sourceFrame
+        self.sourceCoverFrame = sourceCoverFrame
+        self.sourceCoverImage = sourceCoverImage
         super.init()
     }
 
     func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval {
-        isPresenting ? 0.52 : 0.34
+        isPresenting ? 0.62 : 0.38
     }
 
     func animateTransition(using ctx: UIViewControllerContextTransitioning) {
@@ -1411,61 +1539,130 @@ final class PlayerTransitionAnimator: NSObject, UIViewControllerAnimatedTransiti
             if finalFrame.isEmpty { finalFrame = container.bounds }
             toView.frame = finalFrame
             toView.layoutIfNeeded()
-            container.addSubview(toView)
 
-            let h = max(1, finalFrame.height)
-            toView.layer.cornerCurve = .continuous
-            toView.layer.masksToBounds = true
-            toView.layer.cornerRadius = 34
-            toView.alpha = 0
-            toView.transform = CGAffineTransform(translationX: 0, y: h * 0.09)
-                .scaledBy(x: 0.94, y: 0.94)
-            fromVC.view.transform = .identity
-            fromVC.view.layer.cornerCurve = .continuous
-
-            let animator = UIViewPropertyAnimator(duration: 0.5, dampingRatio: 0.86) {
-                toView.transform = .identity
-                toView.alpha = 1
-                toView.layer.cornerRadius = 0
-                fromVC.view.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
+            let home = fromVC.view
+            // 来源帧：首页迷你播放器；兜底放在屏幕底部
+            var src = sourceFrame
+            if src.isEmpty || src.width < 10 {
+                src = CGRect(x: finalFrame.midX - 170, y: finalFrame.maxY - 110, width: 340, height: 62)
             }
-            animator.addCompletion { _ in
-                toView.layer.masksToBounds = false
-                toView.layer.cornerRadius = 0
+            let srcCorner: CGFloat = 24
+
+            // 展开中的深色卡片：从迷你播放器尺寸长成整屏
+            let morph = UIView(frame: src)
+            morph.backgroundColor = .darkBase
+            morph.layer.cornerRadius = srcCorner
+            morph.layer.cornerCurve = .continuous
+            morph.layer.masksToBounds = true
+            container.addSubview(morph)
+
+            // 真实播放页叠在卡片上方，随卡片展开在中后段淡入
+            toView.alpha = 0
+            toView.transform = .identity
+            toView.layer.cornerRadius = 0
+            toView.layer.masksToBounds = false
+            container.addSubview(toView)
+            toView.layoutIfNeeded()
+
+            // 封面延续：迷你封面飞到播放页封面位置，避免换页时封面瞬移
+            var targetCover = (toVC as? PlayerViewController)?.transitionCoverRect(in: container) ?? .zero
+            if targetCover.isEmpty {
+                let side = max(80, min(finalFrame.width - 48, finalFrame.height * 0.34))
+                targetCover = CGRect(x: (finalFrame.width - side) / 2,
+                                     y: finalFrame.height * 0.2,
+                                     width: side, height: side)
+            }
+            var coverSnap: UIImageView?
+            if let img = sourceCoverImage {
+                let iv = UIImageView(image: img)
+                iv.contentMode = .scaleAspectFill
+                iv.clipsToBounds = true
+                let startCover = (sourceCoverFrame.isEmpty || sourceCoverFrame.width < 2)
+                    ? CGRect(x: src.minX + 8, y: src.midY - 23, width: 46, height: 46)
+                    : sourceCoverFrame
+                iv.frame = startCover
+                let r0 = startCover.width * 13.0 / 46.0
+                iv.layer.cornerRadius = r0
+                iv.layer.cornerCurve = .continuous
+                container.addSubview(iv)
+                coverSnap = iv
+            }
+
+            // 首页退后缩小并压暗（播放页在台上时保持这个状态，下拉时再随进度恢复）
+            home?.layer.removeAllAnimations()
+            home?.transform = .identity
+            home?.alpha = 1
+
+            let cardSpring = UIViewPropertyAnimator(duration: 0.58, dampingRatio: 0.86) {
+                morph.frame = finalFrame
+                home?.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+                home?.alpha = 0.86
+            }
+            cardSpring.startAnimation()
+
+            // 圆角从 24 收拢到 0
+            let radiusAnim = CABasicAnimation(keyPath: "cornerRadius")
+            radiusAnim.fromValue = srcCorner
+            radiusAnim.toValue = 0
+            radiusAnim.duration = 0.5
+            radiusAnim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            morph.layer.add(radiusAnim, forKey: "morphRadius")
+            morph.layer.cornerRadius = 0
+
+            if let cs = coverSnap {
+                let targetCorner = targetCover.width * 0.075
+                UIView.animate(withDuration: 0.56, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.4,
+                               options: [.allowUserInteraction, .beginFromCurrentState]) {
+                    cs.frame = targetCover
+                    cs.layer.cornerRadius = targetCorner
+                }
+            }
+
+            // 播放页内容（标题、按钮、模糊背景）在卡片展开后段淡入
+            UIView.animate(withDuration: 0.32, delay: 0.14, options: [.allowUserInteraction, .curveEaseOut]) {
+                toView.alpha = 1
+            }
+            cardSpring.addCompletion { _ in
+                morph.removeFromSuperview()
+                coverSnap?.removeFromSuperview()
+                toView.alpha = 1
                 toView.transform = .identity
-                fromVC.view.transform = .identity
+                toView.layer.cornerRadius = 0
+                toView.layer.masksToBounds = false
+                if ctx.transitionWasCancelled {
+                    home?.transform = .identity
+                    home?.alpha = 1
+                }
                 ctx.completeTransition(!ctx.transitionWasCancelled)
             }
-            animator.startAnimation()
         } else {
             guard let fromVC = ctx.viewController(forKey: .from),
-                  let toVC = ctx.viewController(forKey: .to),
                   let fromView = ctx.view(forKey: .from) else {
                 ctx.completeTransition(false)
                 return
             }
-            if let toView = ctx.view(forKey: .to) {
-                if toView.superview == nil {
-                    container.insertSubview(toView, belowSubview: fromView)
-                }
-                toView.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
-                UIView.animate(withDuration: 0.34, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
-                    toView.transform = .identity
-                }
+            let home = ctx.view(forKey: .to) ?? fromVC.presentingViewController?.view
+            if let h = home, h.superview == nil {
+                container.insertSubview(h, belowSubview: fromView)
             }
             let h = max(1, fromView.bounds.height)
+            fromView.layer.removeAllAnimations()
             fromView.layer.cornerCurve = .continuous
             fromView.layer.masksToBounds = true
-            UIView.animate(withDuration: 0.34, delay: 0, options: [.allowUserInteraction, .curveEaseIn]) {
-                fromView.transform = CGAffineTransform(translationX: 0, y: h * 0.94).scaledBy(x: 0.96, y: 0.96)
+            home?.layer.removeAllAnimations()
+            UIView.animate(withDuration: 0.36, delay: 0, options: [.allowUserInteraction, .curveEaseIn]) {
+                fromView.layer.cornerRadius = 42
+                fromView.transform = CGAffineTransform(translationX: 0, y: h * 0.12).scaledBy(x: 0.9, y: 0.9)
                 fromView.alpha = 0
-                fromView.layer.cornerRadius = 34
+                home?.transform = .identity
+                home?.alpha = 1
             } completion: { _ in
-                fromView.layer.masksToBounds = false
                 fromView.layer.cornerRadius = 0
+                fromView.layer.masksToBounds = false
                 fromView.transform = .identity
                 fromView.alpha = 1
-                _ = toVC
+                home?.transform = .identity
+                home?.alpha = 1
                 ctx.completeTransition(!ctx.transitionWasCancelled)
             }
         }
@@ -1475,11 +1672,17 @@ final class PlayerTransitionAnimator: NSObject, UIViewControllerAnimatedTransiti
 extension PlayerViewController: UIViewControllerTransitioningDelegate {
     func animationController(forPresented presented: UIViewController, presenting: UIViewController,
                              source: UIViewController) -> UIViewControllerAnimatedTransitioning? {
-        PlayerTransitionAnimator(isPresenting: true)
+        PlayerTransitionAnimator(isPresenting: true,
+                                 sourceFrame: transitionSourceFrame,
+                                 sourceCoverFrame: transitionSourceCoverFrame,
+                                 sourceCoverImage: transitionSourceCoverImage)
     }
 
     func animationController(forDismissed dismissed: UIViewController) -> UIViewControllerAnimatedTransitioning? {
-        PlayerTransitionAnimator(isPresenting: false)
+        PlayerTransitionAnimator(isPresenting: false,
+                                 sourceFrame: transitionSourceFrame,
+                                 sourceCoverFrame: transitionSourceCoverFrame,
+                                 sourceCoverImage: transitionSourceCoverImage)
     }
 }
 

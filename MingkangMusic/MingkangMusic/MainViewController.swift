@@ -1,66 +1,83 @@
 import UIKit
 
-/// Dark "热歌榜" banner that sits on top of the daily-recommend list.
-final class HotBannerView: UIView {
+/// 热搜榜单行：前三名用深色序号徽标，其余浅灰；按下整行高亮并轻微回弹。
+final class HotSearchRowControl: UIControl {
     var onTap: (() -> Void)?
-    private let gradient = CAGradientLayer()
+    private let badge = UIView()
+    private let rankLabel = UILabel()
+    private let termLabel = UILabel()
+    private let hotTag = UILabel()
 
-    init(title: String, sub: String) {
+    init(rank: Int, term: String) {
         super.init(frame: .zero)
-        gradient.colors = [UIColor(hex: 0x2C2C2E).cgColor, UIColor(hex: 0x48484A).cgColor]
-        gradient.startPoint = CGPoint(x: 0, y: 0)
-        gradient.endPoint = CGPoint(x: 1, y: 1)
-        gradient.cornerRadius = 18
-        gradient.cornerCurve = .continuous
-        layer.addSublayer(gradient)
-        clipsToBounds = true
+        backgroundColor = .clear     // 保持透明：避免 UIStackView 自带底色盖住按下高亮
+        let top3 = rank <= 3
+        let top1 = rank == 1
 
-        let t = mkLabel(title, size: 22, weight: .bold, color: .white)
-        let s = mkLabel(sub, size: 13, color: UIColor.white.withAlphaComponent(0.9))
-        let st = UIStackView(arrangedSubviews: [t, s])
-        st.axis = .vertical
-        st.spacing = 4
-        st.alignment = .leading
-        st.isUserInteractionEnabled = false
-        st.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(st)
-        NSLayoutConstraint.activate([
-            st.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
-            st.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -18),
-            st.topAnchor.constraint(equalTo: topAnchor, constant: 16),
-            st.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16),
-        ])
-        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+        badge.isUserInteractionEnabled = false
+        badge.layer.cornerRadius = 8
+        badge.layer.cornerCurve = .continuous
+        badge.backgroundColor = top3 ? .inkStrong : .soft
+        addSubview(badge)
+
+        rankLabel.text = "\(rank)"
+        rankLabel.font = .systemFont(ofSize: 13, weight: .heavy)
+        rankLabel.textColor = top3 ? .white : .sub
+        rankLabel.textAlignment = .center
+        rankLabel.isUserInteractionEnabled = false
+        badge.addSubview(rankLabel)
+
+        termLabel.text = term
+        termLabel.font = .systemFont(ofSize: top1 ? 15.5 : 15, weight: top3 ? .semibold : .medium)
+        termLabel.textColor = top3 ? .inkStrong : .ink
+        termLabel.lineBreakMode = .byTruncatingTail
+        termLabel.isUserInteractionEnabled = false
+        addSubview(termLabel)
+
+        if top1 {
+            hotTag.text = "热"
+            hotTag.font = .systemFont(ofSize: 10, weight: .bold)
+            hotTag.textColor = .white
+            hotTag.backgroundColor = .inkStrong
+            hotTag.textAlignment = .center
+            hotTag.layer.cornerRadius = 6
+            hotTag.layer.cornerCurve = .continuous
+            hotTag.layer.masksToBounds = true
+            hotTag.isUserInteractionEnabled = false
+            addSubview(hotTag)
+        }
+
+        addTarget(self, action: #selector(tapped), for: .touchUpInside)
+        heightAnchor.constraint(equalToConstant: 50).isActive = true
     }
     required init?(coder: NSCoder) { fatalError("init(coder:)") }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        gradient.frame = bounds
-        CATransaction.commit()
+    override var isHighlighted: Bool {
+        didSet {
+            guard oldValue != isHighlighted else { return }
+            UIView.animate(withDuration: isHighlighted ? 0.12 : 0.3, delay: 0,
+                           options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut]) {
+                self.backgroundColor = self.isHighlighted ? UIColor(hex: 0x000000, alpha: 0.05) : .clear
+                let s: CGFloat = self.isHighlighted ? 0.985 : 1
+                self.transform = CGAffineTransform(scaleX: s, y: s)
+            }
+        }
     }
 
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesBegan(touches, with: event)
-        UIView.animate(withDuration: 0.14, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
-            self.transform = CGAffineTransform(scaleX: 0.975, y: 0.975)
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width, h = bounds.height
+        let badgeSide: CGFloat = 24
+        badge.frame = CGRect(x: 14, y: (h - badgeSide) / 2, width: badgeSide, height: badgeSide)
+        rankLabel.frame = badge.bounds
+        var right = w - 14
+        if hotTag.superview != nil {
+            let tw: CGFloat = 20, th: CGFloat = 16
+            hotTag.frame = CGRect(x: right - tw, y: (h - th) / 2, width: tw, height: th)
+            right -= tw + 8
         }
-    }
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesEnded(touches, with: event)
-        springBack()
-    }
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesCancelled(touches, with: event)
-        springBack()
-    }
-    private func springBack() {
-        UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.62, initialSpringVelocity: 0.6,
-                       options: [.allowUserInteraction, .beginFromCurrentState]) {
-            self.transform = .identity
-        }
+        let textX = badge.frame.maxX + 12
+        termLabel.frame = CGRect(x: textX, y: 0, width: max(0, right - textX), height: h)
     }
 
     @objc private func tapped() {
@@ -402,7 +419,6 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
     enum Tab: Int { case home = 0, search = 1, mine = 2 }
     enum SubPage: Equatable {
-        case hot
         case favorites
         case recent
         case local
@@ -436,7 +452,12 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     private var curTab: Tab = .home
     private var sub: SubPage? = nil
     private var shown: [Song] = []
-    private var dailyCache: [Song]?
+    /// 本次打开 App 的首页推荐快照：一次启动只取一批（波点 30 首 / 离线时本地歌曲），
+    /// 切到其他页面再回到首页时保持同一批歌曲与顺序；下次启动 App 才会重新推荐。
+    private var dailySongs: [Song]?
+    /// 本次推荐是否来自离线本地兜底（用于标题提示与 Toast）
+    private var dailyOffline = false
+    private var dailyLoading = false
     private var gen = 0
     private var searchGen = 0
     private var mineReloading = false
@@ -477,7 +498,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
         refreshChrome()
         refreshAccountHeader()
-        loadDaily()
+        showHome()
     }
 
     deinit {
@@ -638,17 +659,23 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
     private func buildMiniAndTabs() {
         miniPlayer.onOpen = { [weak self] in
+            guard let self = self else { return }
             guard Player.shared.currentSong != nil else {
                 Toast.show("先选一首歌播放")
                 return
             }
             let vc = PlayerViewController()
-            // 自定义转场：下面首页保留在层级里，并从迷你播放器的位置向上弹开；
-            // 侧滑返回时首页从后面浮上来。
+            // 自定义转场：播放页从迷你播放器的位置展开（类 Apple Music 的播放岛展开动画），
+            // 封面从迷你封面位置一路长到播放页封面；关闭 / 下拉时再收回首页。
             vc.modalPresentationStyle = .custom
             vc.transitioningDelegate = vc
+            if let window = self.view.window {
+                vc.transitionSourceFrame = self.miniPlayer.convert(self.miniPlayer.bounds, to: window)
+                vc.transitionSourceCoverFrame = self.miniPlayer.coverFrame(in: window)
+                vc.transitionSourceCoverImage = self.miniPlayer.coverImage
+            }
             vc.onClosed = { [weak self] in self?.miniPlayer.refresh() }
-            self?.present(vc, animated: true)
+            self.present(vc, animated: true)
         }
         miniPlayer.onPlay = { [weak self] in
             guard let self = self else { return }
@@ -757,7 +784,6 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         let newTitle: String
         if let s = sub {
             switch s {
-            case .hot: newTitle = "热歌榜"
             case .favorites: newTitle = "我的收藏"
             case .recent: newTitle = "最近播放"
             case .local: newTitle = "本地歌曲"
@@ -943,14 +969,8 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         refreshChrome()
         switch t {
         case .home:
-            if let cache = dailyCache, !cache.isEmpty {
-                renderSongList(cache, header: "每日推荐 · \(cache.count) 首",
-                               options: SongRowView.Options(showDownload: false, showFav: true),
-                               dailyBanner: true, animated: false)
-                loadDaily(silent: true)
-            } else {
-                loadDaily()
-            }
+            // 回到首页只展示本次启动已经确定的推荐快照，不重新请求，保证歌曲和顺序不变
+            showHome()
         case .search:
             showSearchHome()
         case .mine:
@@ -961,17 +981,6 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     @objc private func goBack() {
         guard let s = sub else { return }
         switch s {
-        case .hot:
-            sub = nil
-            gen += 1
-            refreshChrome()
-            if let cache = dailyCache, !cache.isEmpty {
-                renderSongList(cache, header: "每日推荐 · \(cache.count) 首",
-                               options: SongRowView.Options(showDownload: false, showFav: true),
-                               dailyBanner: true, animated: false)
-            } else {
-                loadDaily()
-            }
         case .searchResults:
             sub = nil
             gen += 1
@@ -1172,106 +1181,62 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
 
     // MARK: home
 
-    private func loadDaily(silent: Bool = false) {
-        let g = nextGen()
-        if !silent { showLoading("正在加载每日推荐…") }
-        Task {
-            var list: [Song] = []
-            let store = Store.shared
-            if store.neteaseLoggedIn {
-                // 两个推荐来源并行返回，列表和首屏封面不再等待网易云完成后才开始请求波点。
-                async let neteaseSongs = NeteaseAPI.dailySongs(cookie: store.state.cookie)
-                async let bodianSongs = BodianAPI.recommend()
-                list += (try? await neteaseSongs) ?? []
-                list += (try? await bodianSongs) ?? []
+    /// 首页展示本次启动的推荐快照：已有快照就直接静态展示，不重新请求也不改变顺序。
+    private func showHome() {
+        if let songs = dailySongs {
+            if songs.isEmpty {
+                showMessage("暂无推荐歌曲\n联网后重新打开 App 再试试")
             } else {
-                list += (try? await BodianAPI.recommend()) ?? []
+                renderSongList(songs, header: dailyHeader(songs),
+                               options: SongRowView.Options(showDownload: false, showFav: true),
+                               animated: false)
             }
+            return
+        }
+        if dailyLoading {
+            showLoading("正在为你推荐…")
+            return
+        }
+        startDailyLoad()
+    }
+
+    private func dailyHeader(_ songs: [Song]) -> String {
+        dailyOffline ? "离线推荐 · \(songs.count) 首" : "每日推荐 · \(songs.count) 首"
+    }
+
+    /// 首页推荐只在本次启动第一次进入首页时取一次：全部走波点音乐，一次固定 30 首；
+    /// 没有网络 / 接口失败时改用本地已下载的歌曲随机推荐（同样最多 30 首）。
+    /// 之后切到其他页面再回到首页都直接使用 dailySongs 快照，下次启动 App 才会刷新。
+    private func startDailyLoad() {
+        dailyLoading = true
+        showLoading("正在为你推荐…")
+        Task {
+            let result = await MainViewController.fetchDailyRecommendation()
             await MainActor.run {
-                guard g == self.gen, self.curTab == .home, self.sub == nil else { return }
-                if silent {
-                    // 后台静默刷新：内容没变直接跳过；有变化也原地刷新行，不重建整页、不播动画，保持滚动位置
-                    if list.isEmpty { return }
-                    let oldKeys = self.shown.map { $0.key }
-                    let newKeys = list.map { $0.key }
-                    if oldKeys == newKeys { self.dailyCache = list; return }
-                    self.dailyCache = list
-                    if self.refreshSongListInPlace(list, header: "每日推荐 · \(list.count) 首") { return }
-                    self.renderSongList(list, header: "每日推荐 · \(list.count) 首",
-                                        options: SongRowView.Options(showDownload: false, showFav: true),
-                                        dailyBanner: true, animated: false)
-                    return
-                }
-                if list.isEmpty {
-                    let locals = Store.shared.scanLocalSongs()
-                    if !locals.isEmpty {
-                        self.renderSongList(locals.shuffled(), header: "无网络 · 本地推荐",
-                                            options: SongRowView.Options(showDownload: false, showFav: true))
-                    } else {
-                        self.showMessage("每日推荐加载失败，登录网易云或检查网络")
-                    }
+                self.dailyLoading = false
+                self.dailySongs = result.songs
+                self.dailyOffline = result.offline
+                // 加载期间用户切到别的标签页：只记下快照，等切回首页时再展示
+                guard self.isViewLoaded, self.curTab == .home, self.sub == nil else { return }
+                if result.songs.isEmpty {
+                    self.showMessage("暂无推荐歌曲\n联网后重新打开 App 再试试")
                 } else {
-                    self.dailyCache = list
-                    self.renderSongList(list, header: "每日推荐 · \(list.count) 首",
-                                        options: SongRowView.Options(showDownload: false, showFav: true),
-                                        dailyBanner: true)
+                    self.renderSongList(result.songs, header: self.dailyHeader(result.songs),
+                                        options: SongRowView.Options(showDownload: false, showFav: true))
+                    if result.offline { Toast.show("无网络，已推荐本地下载的歌曲") }
                 }
             }
         }
     }
 
-    private func loadHot() {
-        guard curTab == .home else { return }
-        sub = .hot
-        refreshChrome()
-        let store = Store.shared
-        let opts = SongRowView.Options(showDownload: false, showFav: true)
-        let cached = store.state.hotCache
-        if !cached.isEmpty {
-            // 命中缓存直接静态展示，不播放入场动画，避免进入页面时内容再跳一下
-            renderSongList(cached, header: "热歌榜", options: opts, animated: false)
-        } else {
-            showLoading("正在加载热歌榜…")
+    /// 波点推荐（一次推 30 首）；拿不到网络数据时退回本地下载歌曲随机推荐。
+    private static func fetchDailyRecommendation() async -> (songs: [Song], offline: Bool) {
+        if let online = try? await BodianAPI.recommend(count: 30), !online.isEmpty {
+            let list = Array(dedupeSongs(online).prefix(30))
+            if !list.isEmpty { return (list, false) }
         }
-        let g = nextGen()
-        Task {
-            do {
-                // 两个歌单并行请求，不再串行等待：缓存展示期间更快拿到完整列表，
-                // 两个来源合并成同一份固定列表一次性提交，不会分两批加载
-                async let hotTask = NeteaseAPI.hotChart(limit: 100)
-                async let bdTask = BodianAPI.recommend()
-                let hot = try await hotTask
-                let bd = (try? await bdTask) ?? []
-                let all = hot + bd
-                if all.isEmpty { throw HTTPError("加载失败") }
-                let oldCacheKeys = store.state.hotCache.map { $0.key }
-                if oldCacheKeys != all.map({ $0.key }) {
-                    store.state.hotCache = all
-                    store.save()
-                }
-                await MainActor.run {
-                    guard g == self.gen, self.curTab == .home, self.sub == .hot else { return }
-                    // 内容已显示在屏幕上时原地刷新：相同内容直接跳过，有变化也只替换行，
-                    // 不重建整页、不播放入场动画，并保持当前滚动位置，避免“再跳一下”
-                    if !self.refreshSongListInPlace(all, header: "热歌榜") {
-                        self.renderSongList(all, header: "热歌榜", options: opts, animated: false)
-                    }
-                }
-            } catch {
-                await MainActor.run {
-                    guard g == self.gen, self.curTab == .home, self.sub == .hot else { return }
-                    if store.state.hotCache.isEmpty {
-                        let locals = store.scanLocalSongs()
-                        if !locals.isEmpty {
-                            self.renderSongList(locals.shuffled(), header: "无网络 · 本地推荐", options: opts)
-                            Toast.show("无网络，已推荐本地下载的歌曲")
-                        } else {
-                            self.showMessage("加载失败，检查网络后重试")
-                        }
-                    }
-                }
-            }
-        }
+        let locals = Store.shared.scanLocalSongs().shuffled()
+        return (Array(dedupeSongs(locals).prefix(30)), true)
     }
 
     // MARK: search
@@ -1298,12 +1263,12 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             let head = UIStackView()
             head.axis = .horizontal
             head.alignment = .center
-            let l = mkLabel("最近搜索", size: 15, weight: .bold, color: .ink)
+            let l = mkLabel("最近搜索", size: 16, weight: .bold, color: .inkStrong)
             l.setContentHuggingPriority(.defaultLow, for: .horizontal)
             let clear = ClosureButton(type: .custom)
             clear.setTitle("清空", for: .normal)
             clear.setTitleColor(.sub, for: .normal)
-            clear.titleLabel?.font = .systemFont(ofSize: 13)
+            clear.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
             clear.onTap = { [weak self] in
                 Store.shared.state.recentSearch = []
                 Store.shared.save()
@@ -1315,9 +1280,9 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             head.translatesAutoresizingMaskIntoConstraints = false
             wrap.addSubview(head)
             NSLayoutConstraint.activate([
-                head.leadingAnchor.constraint(equalTo: wrap.leadingAnchor, constant: 2),
-                head.trailingAnchor.constraint(equalTo: wrap.trailingAnchor, constant: -2),
-                head.topAnchor.constraint(equalTo: wrap.topAnchor, constant: 6),
+                head.leadingAnchor.constraint(equalTo: wrap.leadingAnchor, constant: 4),
+                head.trailingAnchor.constraint(equalTo: wrap.trailingAnchor, constant: -4),
+                head.topAnchor.constraint(equalTo: wrap.topAnchor, constant: 8),
                 head.bottomAnchor.constraint(equalTo: wrap.bottomAnchor, constant: -2),
             ])
             contentStack.addArrangedSubview(wrap)
@@ -1336,68 +1301,162 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             }
         }
 
-        contentStack.addArrangedSubview(sectionHeader("热搜榜", top: 12))
-        let box = UIStackView()
-        box.axis = .vertical
-        box.spacing = 8
-        box.alignment = .fill
-        box.addArrangedSubview(mkLabel("加载中…", size: 13, color: .sub))
-        contentStack.addArrangedSubview(box)
+        // 热搜榜：白色圆角卡片榜单，前三名深色序号徽标、第 1 名带「热」标签；
+        // 加载中先用骨架行占位，数据到达后原地展开替换。
+        contentStack.addArrangedSubview(makeHotSectionHeader())
+        let hot = makeHotCardContainer()
+        for _ in 0..<6 { hot.stack.addArrangedSubview(makeHotSkeletonRow()) }
+        contentStack.addArrangedSubview(hot.wrap)
         animateContentIn()
 
         Task {
             let terms = await NeteaseAPI.hotSearch()
             await MainActor.run {
                 guard g == self.gen, self.curTab == .search, self.sub == nil else { return }
-                UIView.transition(with: box, duration: 0.3, options: [.transitionCrossDissolve, .allowUserInteraction], animations: {
-                    for v in box.arrangedSubviews {
-                        box.removeArrangedSubview(v)
-                        v.removeFromSuperview()
-                    }
-                    if terms.isEmpty {
-                        let retry = ClosureButton(type: .custom)
-                        retry.setTitle("热搜加载失败，点此重试", for: .normal)
-                        retry.setTitleColor(.accent, for: .normal)
-                        retry.titleLabel?.font = .systemFont(ofSize: 14)
-                        retry.contentHorizontalAlignment = .left
-                        retry.contentEdgeInsets = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
-                        retry.backgroundColor = UIColor(hex: 0xFFFFFF, alpha: 0.96)
-                        retry.layer.cornerRadius = 14
-                        retry.layer.cornerCurve = .continuous
-                        retry.layer.borderWidth = 1
-                        retry.layer.borderColor = UIColor(hex: 0x000000, alpha: 0.05).cgColor
-                        retry.heightAnchor.constraint(equalToConstant: 46).isActive = true
-                        retry.onTap = { [weak self] in self?.showSearchHome() }
-                        box.addArrangedSubview(retry)
-                        return
-                    }
-                    for (i, term) in terms.enumerated() {
-                        let card = self.makeTapCard(height: 46, onTap: { [weak self] in self?.performSearch(term) }) { st in
-                            let rankWrap = UIView()
-                            rankWrap.backgroundColor = i < 3 ? UIColor.accent.withAlphaComponent(0.12) : .soft
-                            rankWrap.layer.cornerRadius = 8
-                            rankWrap.layer.cornerCurve = .continuous
-                            rankWrap.translatesAutoresizingMaskIntoConstraints = false
-                            rankWrap.widthAnchor.constraint(equalToConstant: 24).isActive = true
-                            rankWrap.heightAnchor.constraint(equalToConstant: 24).isActive = true
-                            let rank = mkLabel("\(i + 1)", size: 13, weight: .bold, color: i < 3 ? .accent : .sub)
-                            rank.textAlignment = .center
-                            rank.translatesAutoresizingMaskIntoConstraints = false
-                            rankWrap.addSubview(rank)
-                            NSLayoutConstraint.activate([
-                                rank.centerXAnchor.constraint(equalTo: rankWrap.centerXAnchor),
-                                rank.centerYAnchor.constraint(equalTo: rankWrap.centerYAnchor),
-                            ])
-                            st.addArrangedSubview(rankWrap)
-                            let n = mkLabel(term, size: 15, color: .ink)
-                            n.setContentHuggingPriority(.defaultLow, for: .horizontal)
-                            st.addArrangedSubview(n)
-                        }
-                        box.addArrangedSubview(card)
-                    }
-                })
+                self.fillHotCard(hot.stack, terms: terms)
             }
         }
+    }
+
+    // MARK: hot search UI
+
+    private func makeHotSectionHeader() -> UIView {
+        let wrap = UIView()
+        let title = mkLabel("热搜榜", size: 16, weight: .bold, color: .inkStrong)
+        let icon = UIImageView(image: symbolImage("flame.fill", pointSize: 11, weight: .semibold))
+        icon.tintColor = .ink
+        icon.contentMode = .center
+        let left = UIStackView(arrangedSubviews: [title, icon])
+        left.axis = .horizontal
+        left.alignment = .center
+        left.spacing = 5
+        left.translatesAutoresizingMaskIntoConstraints = false
+        let sub = mkLabel("实时热点", size: 12, weight: .medium, color: .sub)
+        sub.translatesAutoresizingMaskIntoConstraints = false
+        wrap.addSubview(left)
+        wrap.addSubview(sub)
+        NSLayoutConstraint.activate([
+            left.leadingAnchor.constraint(equalTo: wrap.leadingAnchor, constant: 4),
+            left.topAnchor.constraint(equalTo: wrap.topAnchor, constant: 12),
+            left.bottomAnchor.constraint(equalTo: wrap.bottomAnchor, constant: -2),
+            sub.trailingAnchor.constraint(equalTo: wrap.trailingAnchor, constant: -4),
+            sub.centerYAnchor.constraint(equalTo: left.centerYAnchor),
+        ])
+        return wrap
+    }
+
+    /// 热搜卡片容器：外层负责圆角描边与柔和投影，内层 stack 负责裁剪内容。
+    private func makeHotCardContainer() -> (wrap: UIView, stack: UIStackView) {
+        let wrap = UIView()
+        wrap.backgroundColor = .card
+        wrap.layer.cornerRadius = 20
+        wrap.layer.cornerCurve = .continuous
+        wrap.layer.borderWidth = 1
+        wrap.layer.borderColor = UIColor(hex: 0x000000, alpha: 0.045).cgColor
+        wrap.layer.shadowColor = UIColor(hex: 0x1C1C1E).cgColor
+        wrap.layer.shadowOpacity = 0.06
+        wrap.layer.shadowRadius = 14
+        wrap.layer.shadowOffset = CGSize(width: 0, height: 6)
+
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.spacing = 0
+        stack.alignment = .fill
+        stack.backgroundColor = .card
+        stack.layer.cornerRadius = 20
+        stack.layer.cornerCurve = .continuous
+        stack.clipsToBounds = true
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        wrap.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: wrap.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: wrap.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: wrap.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: wrap.bottomAnchor),
+        ])
+        return (wrap, stack)
+    }
+
+    private func fillHotCard(_ card: UIStackView, terms: [String]) {
+        for v in card.arrangedSubviews {
+            card.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+        var newViews: [UIView] = []
+        if terms.isEmpty {
+            let retry = ClosureButton(type: .custom)
+            retry.setTitle("热搜加载失败，点此重试", for: .normal)
+            retry.setTitleColor(.ink, for: .normal)
+            retry.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
+            retry.backgroundColor = .clear
+            retry.heightAnchor.constraint(equalToConstant: 56).isActive = true
+            retry.onTap = { [weak self] in self?.showSearchHome() }
+            card.addArrangedSubview(retry)
+            newViews.append(retry)
+        } else {
+            for (i, term) in terms.prefix(12).enumerated() {
+                if i > 0 {
+                    let sep = makeHotSeparator()
+                    card.addArrangedSubview(sep)
+                    newViews.append(sep)
+                }
+                let row = HotSearchRowControl(rank: i + 1, term: term)
+                row.onTap = { [weak self] in self?.performSearch(term) }
+                card.addArrangedSubview(row)
+                newViews.append(row)
+            }
+        }
+        newViews.forEach { $0.alpha = 0 }
+        view.setNeedsLayout()
+        UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.88, initialSpringVelocity: 0.25,
+                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+            newViews.forEach { $0.alpha = 1 }
+            self.view.layoutIfNeeded()
+        }
+    }
+
+    private func makeHotSeparator() -> UIView {
+        let wrap = UIView()
+        let line = UIView()
+        line.backgroundColor = UIColor(hex: 0x000000, alpha: 0.055)
+        line.translatesAutoresizingMaskIntoConstraints = false
+        wrap.addSubview(line)
+        NSLayoutConstraint.activate([
+            wrap.heightAnchor.constraint(equalToConstant: 1),
+            line.leadingAnchor.constraint(equalTo: wrap.leadingAnchor, constant: 50),
+            line.trailingAnchor.constraint(equalTo: wrap.trailingAnchor, constant: -14),
+            line.topAnchor.constraint(equalTo: wrap.topAnchor),
+            line.bottomAnchor.constraint(equalTo: wrap.bottomAnchor),
+        ])
+        return wrap
+    }
+
+    private func makeHotSkeletonRow() -> UIView {
+        let row = UIView()
+        row.heightAnchor.constraint(equalToConstant: 50).isActive = true
+        let badge = UIView()
+        badge.backgroundColor = .soft
+        badge.layer.cornerRadius = 8
+        badge.layer.cornerCurve = .continuous
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        let bar = UIView()
+        bar.backgroundColor = .soft
+        bar.layer.cornerRadius = 6
+        bar.layer.cornerCurve = .continuous
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        row.addSubview(badge)
+        row.addSubview(bar)
+        NSLayoutConstraint.activate([
+            badge.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 14),
+            badge.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            badge.widthAnchor.constraint(equalToConstant: 24),
+            badge.heightAnchor.constraint(equalToConstant: 24),
+            bar.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 12),
+            bar.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            bar.heightAnchor.constraint(equalToConstant: 14),
+            bar.widthAnchor.constraint(equalTo: row.widthAnchor, multiplier: 0.44),
+        ])
+        return row
     }
 
     private func performSearch(_ raw: String) {
@@ -1610,20 +1669,13 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
     // MARK: song list
 
     private func renderSongList(_ input: [Song], header: String, options: SongRowView.Options,
-                                dailyBanner: Bool = false, favMenu: Bool = false, filterable: Bool = false,
+                                favMenu: Bool = false, filterable: Bool = false,
                                 animated: Bool = true) {
         clearContent()
         let list = dedupeSongs(input)
         shown = list
         // 布局前先启动首屏封面预取；卡片随后加载同地址时共享请求，不会重复下载。
         Services.prefetchCovers(for: Array(list.prefix(12)), size: 120)
-
-        if dailyBanner {
-            let banner = HotBannerView(title: "热歌榜", sub: "点这里查看热歌榜")
-            banner.onTap = { [weak self] in self?.loadHot() }
-            contentStack.addArrangedSubview(banner)
-            contentStack.setCustomSpacing(12, after: banner)
-        }
 
         var dotsAction: (() -> Void)?
         if favMenu {
