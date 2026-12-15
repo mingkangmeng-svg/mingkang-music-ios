@@ -6,6 +6,8 @@ struct HTTPError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+struct TransientHTTPError: Error { let message: String }
+
 func urlEnc(_ s: String) -> String {
     var cs = CharacterSet.alphanumerics
     cs.insert(charactersIn: "-._~")
@@ -16,9 +18,42 @@ enum HTTP {
     static let UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
     static let mobileUA = "Mozilla/5.0"
 
+    /// 专用会话：复用连接、限制单主机并发、启用磁盘缓存；比 URLSession.shared 更稳。
+    static let session: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.httpMaximumConnectionsPerHost = 6
+        cfg.waitsForConnectivity = false
+        cfg.requestCachePolicy = .useProtocolCachePolicy
+        cfg.urlCache = URLCache(memoryCapacity: 16 * 1024 * 1024, diskCapacity: 100 * 1024 * 1024, diskPath: "mkhttp")
+        return URLSession(configuration: cfg)
+    }()
+
+    private static func isTransient(_ e: Error) -> Bool {
+        let code = (e as NSError).code
+        return [NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost,
+                NSURLErrorCannotConnectToHost, NSURLErrorDNSLookupFailed].contains(code)
+    }
+
+    /// GET 遇到瞬时网络错误自动重试一次；POST 不重试，避免重复提交。
     @discardableResult
     static func data(url: String, method: String = "GET", headers: [String: String] = [:],
                      body: Data? = nil, timeout: TimeInterval = 15) async throws -> (Data, HTTPURLResponse) {
+        do {
+            return try await dataOnce(url: url, method: method, headers: headers, body: body, timeout: timeout)
+        } catch is TransientHTTPError where method == "GET" {
+            try await Task.sleep(nanoseconds: 400_000_000)
+            do {
+                return try await dataOnce(url: url, method: method, headers: headers, body: body, timeout: timeout)
+            } catch let e2 as TransientHTTPError {
+                throw HTTPError(e2.message)
+            }
+        } catch let e as TransientHTTPError {
+            throw HTTPError(e.message)
+        }
+    }
+
+    private static func dataOnce(url: String, method: String, headers: [String: String],
+                                 body: Data?, timeout: TimeInterval) async throws -> (Data, HTTPURLResponse) {
         guard let u = URL(string: url) else { throw HTTPError("地址无效") }
         var req = URLRequest(url: u, timeoutInterval: timeout)
         req.httpMethod = method
@@ -27,9 +62,10 @@ enum HTTP {
         if h["User-Agent"] == nil { h["User-Agent"] = UA }
         for (k, v) in h { req.setValue(v, forHTTPHeaderField: k) }
         return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<(Data, HTTPURLResponse), Error>) in
-            URLSession.shared.dataTask(with: req) { data, resp, err in
+            session.dataTask(with: req) { data, resp, err in
                 if let err = err {
-                    cont.resume(throwing: HTTPError(err.localizedDescription))
+                    if isTransient(err) { cont.resume(throwing: TransientHTTPError(message: err.localizedDescription)) }
+                    else { cont.resume(throwing: HTTPError(err.localizedDescription)) }
                     return
                 }
                 guard let http = resp as? HTTPURLResponse else {
@@ -83,7 +119,7 @@ enum HTTP {
         for attempt in 0..<2 {
             do {
                 return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<HTTPURLResponse, Error>) in
-                    URLSession.shared.downloadTask(with: req) { tmp, resp, err in
+                    session.downloadTask(with: req) { tmp, resp, err in
                         if let err = err {
                             cont.resume(throwing: HTTPError(err.localizedDescription))
                             return

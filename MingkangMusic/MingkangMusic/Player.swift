@@ -33,6 +33,8 @@ final class Player {
     /// 切换播放音质后重新加载当前歌曲时，用来恢复进度与播放状态
     private var resumeAfterReload: (time: Double, active: Bool)?
     private var token = 0
+    /// 随机模式的播放历史，「上一首」回到真正听过的上一首
+    private var history: [Int] = []
     private var artworkKey = ""
 
     private init() {
@@ -204,6 +206,7 @@ final class Player {
     func start(queue list: [Song], at startIndex: Int) {
         guard !list.isEmpty else { return }
         queue = list
+        history.removeAll()
         index = max(0, min(startIndex, list.count - 1))
         retried = false
         consecutiveFailures = 0
@@ -389,6 +392,8 @@ final class Player {
         }
         retried = false
         if mode == .shuffle && queue.count > 1 {
+            history.append(index)
+            if history.count > 100 { history.removeFirst() }
             var n = index
             while n == index { n = Int.random(in: 0..<queue.count) }
             index = n
@@ -405,7 +410,12 @@ final class Player {
             return
         }
         retried = false
-        index = (index - 1 + queue.count) % queue.count
+        let mode = PlayMode(rawValue: Store.shared.state.settings.mode) ?? .order
+        if mode == .shuffle, let last = history.popLast(), last < queue.count {
+            index = last
+        } else {
+            index = (index - 1 + queue.count) % queue.count
+        }
         Task { await playCurrent() }
     }
 
@@ -414,8 +424,11 @@ final class Player {
         let d = duration
         var target = max(0, t)
         if d > 0 { target = min(target, max(0, d - 0.3)) }
+        // 在线流用 0.5 秒容差，拖动进度响应更快；本地文件保持精确定位
+        let isLocal = (av.currentItem?.asset as? AVURLAsset)?.url.isFileURL ?? false
+        let tol = isLocal ? CMTime.zero : CMTime(seconds: 0.5, preferredTimescale: 600)
         av.seek(to: CMTime(seconds: target, preferredTimescale: 600),
-                toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
             guard let self = self else { return }
             Task { @MainActor in self.updateNowPlaying() }
         }

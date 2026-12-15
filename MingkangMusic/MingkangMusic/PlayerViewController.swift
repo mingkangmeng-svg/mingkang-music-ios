@@ -197,6 +197,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     private var page = 0
     private var lyricBlankTap: UITapGestureRecognizer!
     private var progressTimer: Timer?
+    private var lastTickTime: Double = -1
     private var lastSec = -1
     private var lastDur: Double = -1
     private var lyricLoadToken = 0
@@ -665,6 +666,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         let p = Player.shared
         let t = p.currentTime
         let d = p.duration
+        // 暂停且进度没变时不重复刷新，省电
+        if !p.isActive && t == lastTickTime && d == lastDur { return }
+        lastTickTime = t
         seek.setProgress(d > 0 ? min(1, t / d) : 0)
         let sec = Int(t)
         if sec != lastSec {

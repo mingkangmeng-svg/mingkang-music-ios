@@ -22,7 +22,21 @@ final class ImageLoader {
         cfg.requestCachePolicy = .returnCacheDataElseLoad
         cfg.urlCache = URLCache(memoryCapacity: 40 * 1024 * 1024, diskCapacity: 200 * 1024 * 1024, diskPath: "mkimages")
         session = URLSession(configuration: cfg)
-        cache.totalCostLimit = 80 * 1024 * 1024
+        cache.totalCostLimit = 64 * 1024 * 1024
+    }
+
+    /// ImageIO 降采样：只解出需要的尺寸，不把大图完整解到内存。
+    static func downsample(data: Data, maxPixel: CGFloat) -> UIImage? {
+        let srcOpts = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let src = CGImageSourceCreateWithData(data as CFData, srcOpts) else { return nil }
+        let opts = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+        ] as CFDictionary
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts) else { return nil }
+        return UIImage(cgImage: cg)
     }
 
     func load(_ urlString: String, into view: UIImageView, completion: ((Bool) -> Void)? = nil) {
@@ -60,12 +74,10 @@ final class ImageLoader {
                 }
                 return
             }
-            // force the decode off the main thread so scrolling stays smooth
-            let fmt = UIGraphicsImageRendererFormat()
-            fmt.scale = 1
-            let renderer = UIGraphicsImageRenderer(size: raw.size, format: fmt)
-            let decoded = renderer.image { _ in raw.draw(at: .zero) }
-            self?.cache.setObject(decoded, forKey: urlString as NSString, cost: data.count)
+            // 后台线程降采样解码：封面最长边限制在 720px，内存占用和滚动卡顿都明显下降
+            let decoded = ImageLoader.downsample(data: data, maxPixel: 720) ?? raw
+            let cost = Int(decoded.size.width * decoded.size.height * decoded.scale * decoded.scale * 4)
+            self?.cache.setObject(decoded, forKey: urlString as NSString, cost: cost)
             DispatchQueue.main.async {
                 guard view.loadKey == urlString else { return }
                 view.image = decoded
@@ -98,14 +110,11 @@ final class ImageLoader {
                 }
                 return
             }
-            // 同样在后台解码，避免首次显示大图卡顿
-            let fmt = UIGraphicsImageRendererFormat()
-            fmt.scale = 1
-            let renderer = UIGraphicsImageRenderer(size: raw.size, format: fmt)
-            let decoded = renderer.image { _ in raw.draw(at: .zero) }
-            if let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
-                self?.cache.setObject(decoded, forKey: key as NSString, cost: data.count)
-            }
+            // 同样在后台降采样解码，避免首次显示大图卡顿
+            let fileData = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe)
+            let decoded = fileData.flatMap { ImageLoader.downsample(data: $0, maxPixel: 720) } ?? raw
+            let cost = Int(decoded.size.width * decoded.size.height * decoded.scale * decoded.scale * 4)
+            self?.cache.setObject(decoded, forKey: key as NSString, cost: cost)
             DispatchQueue.main.async {
                 guard view.loadKey == key else { return }
                 view.image = decoded
