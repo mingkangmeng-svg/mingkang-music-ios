@@ -765,7 +765,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         lastPlayingState = playing
         // 播放时封面弹起、暂停时收缩，用弹簧动画更有液态感
         let coverTransform: CGAffineTransform = playing ? .identity : CGAffineTransform(scaleX: 0.88, y: 0.88)
-        if isFirst || window == nil {
+        if isFirst || view.window == nil {
             coverPage.wrap.transform = coverTransform
         } else {
             UIView.animate(withDuration: 0.55, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.5,
