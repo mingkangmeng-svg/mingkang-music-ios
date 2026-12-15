@@ -256,3 +256,151 @@ final class DownloadManager {
         return count
     }
 }
+
+// MARK: - playback cache
+
+/// 播放缓存管理。
+/// - 音频缓存：无损音质 / 流式失败兜底时落盘的整首音频，保存在 Caches/MingkangMusic/PlayCache。
+/// - 封面与接口缓存：ImageLoader / HTTP 的磁盘 URLCache 与内存缓存。
+/// 已下载的歌曲位于 Documents/Music，不归这里管理，清除缓存与自动清理都不会触碰。
+final class CacheManager {
+    static let shared = CacheManager()
+    /// 超过 15 天没有播放过的歌曲缓存会被自动清理
+    static let expireInterval: TimeInterval = 15 * 24 * 3600
+    private let autoCleanKey = "mk.cacheAutoCleanAt"
+    private let autoCleanThrottle: TimeInterval = 6 * 3600
+
+    let audioCacheDir: URL
+    private let fm = FileManager.default
+
+    private init() {
+        let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        audioCacheDir = caches.appendingPathComponent("MingkangMusic/PlayCache", isDirectory: true)
+        try? fm.createDirectory(at: audioCacheDir, withIntermediateDirectories: true)
+    }
+
+    private var playTmpDir: URL {
+        fm.temporaryDirectory.appendingPathComponent("mkplay", isDirectory: true)
+    }
+
+    // MARK: 音频缓存文件
+
+    private func stem(for song: Song, level: String) -> String {
+        let key = song.key
+            .replacingOccurrences(of: ":", with: "_")
+            .replacingOccurrences(of: "/", with: "_")
+        return "\(key)_\(level)"
+    }
+
+    /// 命中缓存：返回缓存文件并刷新访问时间（作为「这首歌最近播放过」的依据）
+    func cachedAudio(for song: Song, level: String) -> URL? {
+        let prefix = stem(for: song, level: level) + "."
+        guard let names = try? fm.contentsOfDirectory(atPath: audioCacheDir.path) else { return nil }
+        for name in names where name.hasPrefix(prefix) && !name.hasSuffix(".part") {
+            let url = audioCacheDir.appendingPathComponent(name)
+            touch(url)
+            return url
+        }
+        return nil
+    }
+
+    func cacheDestination(for song: Song, level: String, ext: String) -> URL {
+        audioCacheDir.appendingPathComponent(stem(for: song, level: level) + "." + ext)
+    }
+
+    /// 同一首歌同音质保存新文件前，清掉扩展名不同的旧缓存，避免重复占用
+    func removeOldAudio(for song: Song, level: String, keeping: URL) {
+        let prefix = stem(for: song, level: level) + "."
+        guard let names = try? fm.contentsOfDirectory(atPath: audioCacheDir.path) else { return }
+        for name in names where name.hasPrefix(prefix) {
+            let url = audioCacheDir.appendingPathComponent(name)
+            if url.lastPathComponent != keeping.lastPathComponent {
+                try? fm.removeItem(at: url)
+            }
+        }
+    }
+
+    private func touch(_ url: URL) {
+        try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+    }
+
+    // MARK: 大小统计
+
+    private func directoryBytes(_ dir: URL) -> Int64 {
+        guard let en = fm.enumerator(at: dir, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+                                     options: [.skipsHiddenFiles]) else { return 0 }
+        var total: Int64 = 0
+        for case let url as URL in en {
+            let v = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            if v?.isRegularFile == true { total += Int64(v?.fileSize ?? 0) }
+        }
+        return total
+    }
+
+    /// 可清理缓存总大小：音频缓存 + 播放临时文件 + 图片 / 接口磁盘缓存
+    func totalCacheBytes() -> Int64 {
+        var total = directoryBytes(audioCacheDir)
+        total += directoryBytes(playTmpDir)
+        total += Int64(HTTP.session.configuration.urlCache?.currentDiskUsage ?? 0)
+        total += Int64(ImageLoader.shared.diskCacheBytes)
+        return total
+    }
+
+    // MARK: 清除缓存
+
+    private func removeFiles(in dir: URL, keeping keep: Set<String>) -> Int64 {
+        guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return 0 }
+        var freed: Int64 = 0
+        for name in names {
+            let url = dir.appendingPathComponent(name)
+            if keep.contains(url.path) { continue }
+            let size = ((try? fm.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0
+            if (try? fm.removeItem(at: url)) != nil { freed += size }
+        }
+        return freed
+    }
+
+    /// 清除全部缓存（跳过正在播放的缓存文件；已下载歌曲不受影响），返回释放的字节数。
+    @discardableResult
+    func clearAll(keeping playingPath: String? = nil) -> Int64 {
+        let keep: Set<String> = playingPath.map { Set([$0]) } ?? []
+        var freed = removeFiles(in: audioCacheDir, keeping: keep)
+        freed += removeFiles(in: playTmpDir, keeping: keep)
+        let usage = Int64(HTTP.session.configuration.urlCache?.currentDiskUsage ?? 0)
+            + Int64(ImageLoader.shared.diskCacheBytes)
+        HTTP.session.configuration.urlCache?.removeAllCachedResponses()
+        ImageLoader.shared.clearCache()
+        freed += usage
+        return freed
+    }
+
+    // MARK: 自动清理
+
+    /// 自动清理超过 15 天没有播放过的歌曲缓存（按缓存文件最近访问时间判断），不清理已下载的歌曲。
+    /// 启动 / 回到前台时调用，6 小时内只执行一次。
+    func autoCleanExpiredIfNeeded(playingPath: String? = nil) {
+        let defaults = UserDefaults.standard
+        let now = Date()
+        if let last = defaults.object(forKey: autoCleanKey) as? Date,
+           now.timeIntervalSince(last) < autoCleanThrottle { return }
+        defaults.set(now, forKey: autoCleanKey)
+        let cutoff = now.addingTimeInterval(-CacheManager.expireInterval)
+        let dirs = [audioCacheDir, playTmpDir]
+        let keepPath = playingPath
+        DispatchQueue.global(qos: .utility).async {
+            let fm = FileManager.default
+            for dir in dirs {
+                guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { continue }
+                for name in names {
+                    let url = dir.appendingPathComponent(name)
+                    if let keepPath = keepPath, url.path == keepPath { continue }
+                    guard let attrs = try? fm.attributesOfItem(atPath: url.path),
+                          let modified = attrs[.modificationDate] as? Date else { continue }
+                    if modified < cutoff {
+                        try? fm.removeItem(at: url)
+                    }
+                }
+            }
+        }
+    }
+}

@@ -277,6 +277,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         super.viewWillAppear(animated)
         refreshAccountHeader()
         miniPlayer.refresh()
+        syncNeteaseFavs()
         if curTab == .mine && sub == nil {
             showMineRoot()
         }
@@ -1275,6 +1276,15 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         Task { [weak self] in
             if uid.isEmpty, let p = await NeteaseAPI.account(cookie: cookie) {
                 uid = p.userId
+                if !uid.isEmpty {
+                    // 老版本登录缓存可能没存 userId，补上后下次直接用
+                    await MainActor.run {
+                        if (Store.shared.state.profile?.userId ?? "").isEmpty {
+                            Store.shared.state.profile = p
+                            Store.shared.save()
+                        }
+                    }
+                }
             }
             guard !uid.isEmpty else {
                 await MainActor.run { self?.neteaseFavSyncing = false }
@@ -1283,11 +1293,15 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             let songs = await NeteaseAPI.likedSongs(uid: uid, cookie: cookie)
             await MainActor.run {
                 guard let self = self else { return }
-                self.neteaseFavSyncing = false
-                self.neteaseFavSyncedAt = Date()
                 if !songs.isEmpty {
+                    // 先记时间合并（合并会同步广播刷新），再解除 syncing，避免合并触发的刷新重复请求
+                    self.neteaseFavSyncedAt = Date()
                     Store.shared.mergeFavorites(songs)
+                } else {
+                    // 失败 / 拿到空列表：不锁冷却时间，下次进入页面还能重试
+                    self.neteaseFavSyncedAt = .distantPast
                 }
+                self.neteaseFavSyncing = false
             }
         }
     }
@@ -1297,7 +1311,7 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         sub = .favorites
         gen += 1
         refreshChrome()
-        syncNeteaseFavs()
+        syncNeteaseFavs(force: true)
         let list = dedupeSongs(Store.shared.state.favorites)
         if list.isEmpty {
             showMessage("还没有收藏的歌曲\n在歌曲右侧点 ♡ 就能收藏")

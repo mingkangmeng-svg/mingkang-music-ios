@@ -106,9 +106,19 @@ enum NeteaseAPI {
         return normList(list)
     }
 
-    static func songDetail(ids: [String]) async throws -> [Song] {
+    static func songDetail(ids: [String], cookie: String = "") async throws -> [Song] {
         if ids.isEmpty { return [] }
         let jsonIds = "[" + ids.map { "\"\($0)\"" }.joined(separator: ",") + "]"
+        // 新版批量详情走 weapi/v3/song/detail（旧版 /api/song/detail 现在经常返回空列表）
+        let cItems = ids.map { id -> String in
+            return Int64(id) != nil ? "{\"id\":\(id)}" : "{\"id\":\"\(id)\"}"
+        }.joined(separator: ",")
+        let payload: [String: Any] = ["c": "[" + cItems + "]", "ids": jsonIds]
+        if let res = try? await Weapi.post("/weapi/v3/song/detail", payload,
+                                            cookie: cookie.isEmpty ? nil : cookie) {
+            let songs = res.json.arr("songs")
+            if !songs.isEmpty { return normList(songs) }
+        }
         let j = try await HTTP.json(url: BASE + "/api/song/detail?ids=" + urlEnc(jsonIds))
         return normList(j.arr("songs"))
     }
@@ -158,26 +168,76 @@ enum NeteaseAPI {
 
     static func likeSong(id: String, like: Bool, cookie: String) async throws -> Bool {
         guard !cookie.isEmpty else { throw HTTPError("需要登录") }
-        let res = try await Weapi.post("/weapi/song/like", ["trackId": id, "like": like ? "true" : "false"], cookie: cookie)
+        let res = try await Weapi.post("/weapi/song/like",
+                                       ["trackId": id, "songid": id, "alg": "itembased", "time": "3",
+                                        "like": like ? "true" : "false"], cookie: cookie)
         return res.json.int("code") == 200
+    }
+
+    private static func parseIds(_ any: Any?) -> [String] {
+        if let arr = any as? [Any] {
+            return arr.compactMap { item -> String? in
+                if let n = item as? NSNumber { return n.stringValue }
+                if let s = item as? String, !s.isEmpty { return s }
+                return nil
+            }
+        }
+        if let s = any as? String, !s.isEmpty {
+            return s.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        }
+        return []
+    }
+
+    /// 兜底：通过「我喜欢的音乐」歌单拿喜欢歌曲 id（部分账号 like/get 会返回空）
+    private static func likedIdsViaPlaylist(uid: String, cookie: String) async -> [String] {
+        var playlistId = ""
+        if let res = try? await Weapi.post("/weapi/user/playlist",
+                                            ["uid": uid, "limit": 100, "offset": 0, "includeVideo": true],
+                                            cookie: cookie) {
+            for p in res.json.arr("playlist") {
+                let name = p.str("name")
+                if p.int("specialType") == 5 || name == "我喜欢的音乐" || name == "喜欢的音乐" {
+                    playlistId = p.str("id")
+                    break
+                }
+            }
+        }
+        guard !playlistId.isEmpty else { return [] }
+        guard let detail = try? await Weapi.post("/weapi/v6/playlist/detail",
+                                                  ["id": playlistId, "n": 100000, "s": 8, "offset": 0, "limit": 1000],
+                                                  cookie: cookie) else { return [] }
+        let pl = detail.json.dict("playlist")
+        let trackIds = pl.arr("trackIds")
+        var ids = trackIds.compactMap { item -> String? in
+            let id = item.str("id")
+            return id.isEmpty ? nil : id
+        }
+        if ids.isEmpty {
+            ids = pl.arr("tracks").compactMap { item -> String? in
+                let id = item.str("id")
+                return id.isEmpty ? nil : id
+            }
+        }
+        return ids
     }
 
     /// 登录账号「喜欢的音乐」全部歌曲：先取 id 列表，再分批补全歌曲详情（单批 50 首）。
     static func likedSongs(uid: String, cookie: String) async -> [Song] {
         guard !uid.isEmpty, !cookie.isEmpty else { return [] }
-        guard let res = try? await Weapi.post("/weapi/song/like/get", ["uid": uid], cookie: cookie) else { return [] }
-        let raw = res.json["ids"] as? [Any] ?? []
-        let ids = raw.compactMap { item -> String? in
-            if let n = item as? NSNumber { return n.stringValue }
-            if let s = item as? String, !s.isEmpty { return s }
-            return nil
+        var ids: [String] = []
+        if let res = try? await Weapi.post("/weapi/song/like/get", ["uid": uid], cookie: cookie) {
+            ids = parseIds(res.json["ids"])
+            if ids.isEmpty { ids = parseIds(res.json.dict("data")["ids"]) }
+        }
+        if ids.isEmpty {
+            ids = await likedIdsViaPlaylist(uid: uid, cookie: cookie)
         }
         guard !ids.isEmpty else { return [] }
         var out: [Song] = []
         var idx = 0
         while idx < ids.count {
             let chunk = Array(ids[idx..<min(idx + 50, ids.count)])
-            if let songs = try? await songDetail(ids: chunk) {
+            if let songs = try? await songDetail(ids: chunk, cookie: cookie) {
                 out.append(contentsOf: songs)
             }
             idx += 50

@@ -77,6 +77,11 @@ final class Player {
     /// 给界面用的「正在播（含缓冲中）」，避免缓冲瞬间播放/暂停图标来回跳。
     var isActive: Bool { av.timeControlStatus != .paused }
 
+    /// 当前播放项对应的本地文件路径（清缓存时用来跳过正在播放的文件）
+    var currentLocalPlaybackPath: String? {
+        (av.currentItem?.asset as? AVURLAsset)?.url.path
+    }
+
     var currentTime: Double {
         let s = av.currentTime().seconds
         return s.isFinite && s > 0 ? s : 0
@@ -263,8 +268,12 @@ final class Player {
         if let local = Store.shared.localAudioPath(for: song) {
             return AVPlayerItem(url: URL(fileURLWithPath: local))
         }
+        let lv = song.source == 1 ? "standard" : (level ?? Store.shared.state.settings.quality)
+        // 命中播放缓存（无损落盘 / 之前流式失败兜底保存的）直接播本地文件
+        if let cached = CacheManager.shared.cachedAudio(for: song, level: lv) {
+            return AVPlayerItem(url: cached)
+        }
         do {
-            let lv = song.source == 1 ? "standard" : (level ?? Store.shared.state.settings.quality)
             let ck = song.key + "|" + lv
             let urlString: String
             if let c = urlCache[ck], Date().timeIntervalSince(c.at) < 600 {
@@ -434,21 +443,22 @@ final class Player {
         skipAfterFailure()
     }
 
-    /// 整首下载到临时目录再播放（流式落盘，不占内存），按真实文件头决定扩展名。
+    /// 无损 / 流式失败兜底：整首音频落盘到播放缓存目录（流式落盘，不占内存），
+    /// 按真实文件头决定扩展名；同一首歌同音质再次播放时直接复用缓存。
     private func makeDownloadedItem(for song: Song, level: String, urlString known: String? = nil) async -> AVPlayerItem? {
         do {
+            let cache = CacheManager.shared
+            if let cached = cache.cachedAudio(for: song, level: level) {
+                return AVPlayerItem(url: cached)
+            }
             let urlString: String
             if let k = known { urlString = k } else { urlString = try await Services.resolveUrl(for: song, level: level) }
             guard !urlString.isEmpty else { return nil }
             let fm = FileManager.default
-            let dir = fm.temporaryDirectory.appendingPathComponent("mkplay", isDirectory: true)
+            let dir = cache.audioCacheDir
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-            // 清掉旧的临时文件，但保留正在播放的那一首（拖动进度、AirPlay 接收端还要读它）
-            let playingPath = (av.currentItem?.asset as? AVURLAsset)?.url.path
-            for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] where f.path != playingPath {
-                try? fm.removeItem(at: f)
-            }
             let tmp = dir.appendingPathComponent(UUID().uuidString + ".part")
+            defer { try? fm.removeItem(at: tmp) }
             let resp = try await HTTP.downloadFile(url: urlString, headers: [:], to: tmp, timeout: 300)
             let size = ((try? fm.attributesOfItem(atPath: tmp.path))?[.size] as? NSNumber)?.intValue ?? 0
             if size < 10240 { return nil }
@@ -456,7 +466,9 @@ final class Player {
             let ext = AudioFormat.extensionFor(data: head,
                                                contentType: resp.value(forHTTPHeaderField: "Content-Type") ?? "",
                                                url: urlString)
-            let final = dir.appendingPathComponent(UUID().uuidString + "." + ext)
+            let final = cache.cacheDestination(for: song, level: level, ext: ext)
+            cache.removeOldAudio(for: song, level: level, keeping: final)
+            try? fm.removeItem(at: final)
             try fm.moveItem(at: tmp, to: final)
             return AVPlayerItem(url: final)
         } catch {

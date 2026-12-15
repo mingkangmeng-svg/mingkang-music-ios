@@ -13,6 +13,11 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window = win
         win.makeKeyAndVisible()
     }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        // 自动清理 15 天以上没有播放过的歌曲缓存，已下载歌曲不受影响
+        CacheManager.shared.autoCleanExpiredIfNeeded(playingPath: Player.shared.currentLocalPlaybackPath)
+    }
 }
 
 /// Navigation controller with the system bar hidden; pushed pages bring their own back button,

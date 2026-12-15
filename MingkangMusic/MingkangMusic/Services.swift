@@ -100,6 +100,17 @@ final class ImageLoader {
         }
     }
 
+    /// 网络图片磁盘缓存占用（字节）
+    var diskCacheBytes: Int {
+        session.configuration.urlCache?.currentDiskUsage ?? 0
+    }
+
+    /// 清空内存与磁盘图片缓存
+    func clearCache() {
+        cache.removeAllObjects()
+        session.configuration.urlCache?.removeAllCachedResponses()
+    }
+
     func loadFile(_ path: String, into view: UIImageView, completion: ((Bool) -> Void)? = nil) {
         guard FileManager.default.fileExists(atPath: path) else {
             view.image = nil

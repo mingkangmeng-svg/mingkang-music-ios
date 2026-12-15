@@ -250,6 +250,28 @@ final class SettingsViewController: BasePageViewController {
             onClick: { [weak self] in
                 self?.navigationController?.pushViewController(PlayModeViewController(), animated: true)
             }))
+        genCard.addDivider()
+        let cacheBytes = CacheManager.shared.totalCacheBytes()
+        genCard.addArrangedSubview(SettingRowView(
+            title: "清除缓存",
+            sub: "清理播放与封面缓存，已下载歌曲会保留",
+            value: cacheBytes > 0 ? formatMB(cacheBytes) : "0 MB",
+            chevron: true,
+            onClick: { [weak self] in
+                guard let self = self else { return }
+                let keep = Player.shared.currentLocalPlaybackPath
+                if CacheManager.shared.totalCacheBytes() <= 0 {
+                    Toast.show("没有可清理的缓存")
+                    return
+                }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let freed = CacheManager.shared.clearAll(keeping: keep)
+                    DispatchQueue.main.async { [weak self] in
+                        Toast.show("已清除缓存 \(formatMB(freed))")
+                        self?.reload()
+                    }
+                }
+            }))
         stack.addArrangedSubview(genCard)
         stack.setCustomSpacing(9, after: genCard)
 
