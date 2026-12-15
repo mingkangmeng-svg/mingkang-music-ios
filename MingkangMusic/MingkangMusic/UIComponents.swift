@@ -217,6 +217,7 @@ final class PlayingBarsView: UIView {
                 a.beginTime = CACurrentMediaTime() + Double(i) * 0.08
                 a.autoreverses = true
                 a.repeatCount = .infinity
+                a.capFrameRate()
                 a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 b.add(a, forKey: "eq")
             }
@@ -837,6 +838,7 @@ final class MiniPlayerView: UIView {
             a.duration = 2.4
             a.autoreverses = true
             a.repeatCount = .infinity
+            a.capFrameRate()
             a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             cover.layer.add(a, forKey: "breath")
         } else {

@@ -292,6 +292,7 @@ final class MarqueeLabel: UIView {
             anim.timingFunctions = [ease, ease, ease, ease]
             anim.duration = max(7, travel / 28 * 2 + 3.5)
             anim.repeatCount = .infinity
+            anim.capFrameRate()
             label.layer.add(anim, forKey: "marquee")
         } else {
             layer.mask = nil
@@ -402,7 +403,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     private var shownSongKey = ""
     private var page = 0
     private var lyricBlankTap: UITapGestureRecognizer!
-    private var progressTimer: Timer?
+    private lazy var progressTicker = FrameTicker { [weak self] in self?.tick() }
     private var lastTickTime: Double = -1
     private var lastSec = -1
     private var lastDur: Double = -1
@@ -583,7 +584,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     }
 
     deinit {
-        progressTimer?.invalidate()
+        progressTicker.stop()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -596,8 +597,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        progressTimer?.invalidate()
-        progressTimer = nil
+        progressTicker.stop()
     }
 
     // MARK: layout
@@ -832,6 +832,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
             a.duration = 2.8
             a.autoreverses = true
             a.repeatCount = .infinity
+            a.capFrameRate()
             a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             coverPage.layer.add(a, forKey: key)
         } else {
@@ -848,6 +849,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
         a.duration = 26
         a.autoreverses = true
         a.repeatCount = .infinity
+        a.capFrameRate()
         a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         bgImageView.layer.add(a, forKey: "kenburns")
     }
@@ -1024,6 +1026,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
                 pulse.duration = 0.9
                 pulse.autoreverses = true
                 pulse.repeatCount = .infinity
+                pulse.capFrameRate()
                 pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 empty.layer.add(pulse, forKey: "pulse")
             }
@@ -1198,14 +1201,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate,
     }
 
     private func startTimer() {
-        progressTimer?.invalidate()
         lastSec = -1
         lastDur = -1
-        let t = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            self?.tick()
-        }
-        RunLoop.main.add(t, forMode: .common)
-        progressTimer = t
+        // 跟随屏幕刷新率（ProMotion 最高 120Hz），歌词高亮和进度条都更跟手
+        progressTicker.start()
         tick()
     }
 

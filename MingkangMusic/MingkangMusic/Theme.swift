@@ -350,3 +350,40 @@ extension Notification.Name {
     static let favoritesChanged = Notification.Name("mk.favoritesChanged") // 收藏增删（本地 / 云端同步）
     static let playerState = Notification.Name("mk.playerState")         // play/pause/track
 }
+
+
+// MARK: - ProMotion (120Hz)
+
+extension CAAnimation {
+    /// 慢速循环动画（呼吸 / 缓动 / 跑马灯 / 均衡器）不需要 120Hz：限制在 60fps 以内省电，
+    /// 交互类动画（弹簧、滑动、转场）不受影响，仍然跑满 ProMotion。
+    func capFrameRate(_ maxFPS: Float = 60) {
+        preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: maxFPS, preferred: maxFPS)
+    }
+}
+
+/// 跟随屏幕刷新的定时器：ProMotion 设备上最高 120Hz，不再是固定 30Hz 的 Timer。
+/// 内部弱引用 handler 持有者，不会因为 CADisplayLink 强引用 target 造成循环引用。
+final class FrameTicker {
+    private var link: CADisplayLink?
+    private let handler: () -> Void
+
+    init(handler: @escaping () -> Void) { self.handler = handler }
+
+    func start(minimum: Float = 60, maximum: Float = 120, preferred: Float = 120) {
+        stop()
+        let l = CADisplayLink(target: self, selector: #selector(fire))
+        l.preferredFrameRateRange = CAFrameRateRange(minimum: minimum, maximum: maximum, preferred: preferred)
+        l.add(to: .main, forMode: .common)
+        link = l
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+    }
+
+    @objc private func fire() { handler() }
+
+    deinit { link?.invalidate() }
+}
