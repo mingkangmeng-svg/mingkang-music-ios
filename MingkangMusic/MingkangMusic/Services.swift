@@ -4,11 +4,21 @@ import ImageIO
 // MARK: - Image loading
 
 private let imageAssocKey = NSObject()
+private let imageTaskAssocKey = NSObject()
+private let imageTokenAssocKey = NSObject()
 
 extension UIImageView {
     var loadKey: String? {
         get { objc_getAssociatedObject(self, UnsafeRawPointer(Unmanaged.passUnretained(imageAssocKey).toOpaque())) as? String }
         set { objc_setAssociatedObject(self, UnsafeRawPointer(Unmanaged.passUnretained(imageAssocKey).toOpaque()), newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
+    }
+    fileprivate var loadTask: URLSessionDataTask? {
+        get { objc_getAssociatedObject(self, UnsafeRawPointer(Unmanaged.passUnretained(imageTaskAssocKey).toOpaque())) as? URLSessionDataTask }
+        set { objc_setAssociatedObject(self, UnsafeRawPointer(Unmanaged.passUnretained(imageTaskAssocKey).toOpaque()), newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
+    }
+    fileprivate var loadToken: String? {
+        get { objc_getAssociatedObject(self, UnsafeRawPointer(Unmanaged.passUnretained(imageTokenAssocKey).toOpaque())) as? String }
+        set { objc_setAssociatedObject(self, UnsafeRawPointer(Unmanaged.passUnretained(imageTokenAssocKey).toOpaque()), newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
     }
 }
 
@@ -42,7 +52,18 @@ final class ImageLoader {
         return UIImage(cgImage: cg)
     }
 
+    /// 取消某个视图上还没完成的图片请求：列表快速滚动 / 卡片复用时避免旧请求继续排队占满连接
+    func cancelLoad(for view: UIImageView) {
+        view.loadTask?.cancel()
+        view.loadTask = nil
+        view.loadToken = nil
+    }
+
     func load(_ urlString: String, into view: UIImageView, completion: ((Bool) -> Void)? = nil) {
+        view.loadTask?.cancel()
+        view.loadTask = nil
+        let token = UUID().uuidString
+        view.loadToken = token
         if urlString.isEmpty {
             view.loadKey = nil
             view.image = nil
@@ -65,13 +86,14 @@ final class ImageLoader {
         }
         var req = URLRequest(url: url)
         req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
-        session.dataTask(with: req) { [weak self] data, response, _ in
+        let task = session.dataTask(with: req) { [weak self] data, response, _ in
             let okStatus: Bool
             if let http = response as? HTTPURLResponse { okStatus = (200..<300).contains(http.statusCode) } else { okStatus = true }
             guard okStatus, let data = data, data.count > 512, let raw = UIImage(data: data),
                   raw.size.width > 0, raw.size.height > 0 else {
                 DispatchQueue.main.async {
-                    guard view.loadKey == urlString else { return }
+                    guard view.loadKey == urlString, view.loadToken == token else { return }
+                    view.loadTask = nil
                     view.image = nil
                     completion?(false)
                 }
@@ -82,11 +104,14 @@ final class ImageLoader {
             let cost = Int(decoded.size.width * decoded.size.height * decoded.scale * decoded.scale * 4)
             self?.cache.setObject(decoded, forKey: urlString as NSString, cost: cost)
             DispatchQueue.main.async {
-                guard view.loadKey == urlString else { return }
+                guard view.loadKey == urlString, view.loadToken == token else { return }
+                view.loadTask = nil
                 self?.applyImage(decoded, to: view, fade: true)
                 completion?(true)
             }
-        }.resume()
+        }
+        view.loadTask = task
+        task.resume()
     }
 
     /// 新封面出现时做一下淡入，减少列表 / 播放页换图时的突兀感。
@@ -112,6 +137,10 @@ final class ImageLoader {
     }
 
     func loadFile(_ path: String, into view: UIImageView, completion: ((Bool) -> Void)? = nil) {
+        view.loadTask?.cancel()
+        view.loadTask = nil
+        let token = UUID().uuidString
+        view.loadToken = token
         guard FileManager.default.fileExists(atPath: path) else {
             view.image = nil
             completion?(false)
@@ -129,7 +158,7 @@ final class ImageLoader {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let raw = UIImage(contentsOfFile: path), raw.size.width > 0 else {
                 DispatchQueue.main.async {
-                    guard view.loadKey == key else { return }
+                    guard view.loadKey == key, view.loadToken == token else { return }
                     view.image = nil
                     completion?(false)
                 }
@@ -141,7 +170,7 @@ final class ImageLoader {
             let cost = Int(decoded.size.width * decoded.size.height * decoded.scale * decoded.scale * 4)
             self?.cache.setObject(decoded, forKey: key as NSString, cost: cost)
             DispatchQueue.main.async {
-                guard view.loadKey == key else { return }
+                guard view.loadKey == key, view.loadToken == token else { return }
                 self?.applyImage(decoded, to: view, fade: true)
                 completion?(true)
             }

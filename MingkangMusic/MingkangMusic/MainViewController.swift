@@ -269,9 +269,10 @@ final class SongListView: UIView {
         scrollView.setNeedsLayout()
         scrollView.layoutIfNeeded()
         restoreViewport(anchor: anchor, oldOffset: oldOffset, in: scrollView)
-        // 保留的卡片也要重绑闭包（队列快照可能已变化）
+        // 保留的卡片也要重绑闭包（队列快照可能已变化）；若封面地址变化 / 之前没加载出来，这里补一次加载
         for (index, card) in visibleCards where index < rows.count {
             onBindCard?(card, index, rows[index])
+            card.row.loadCoverIfNeeded()
         }
         updateVisible(in: scrollView, force: true)
     }
@@ -348,6 +349,12 @@ final class SongListView: UIView {
             visibleCards[i] = card
             onBindCard?(card, i, rows[i])
             card.row.loadCoverIfNeeded()
+        }
+        // 滚动停止 / 列表刷新时补扫一次可视区域，重试之前加载失败的封面
+        if force {
+            for i in first...last {
+                visibleCards[i]?.row.loadCoverIfNeeded()
+            }
         }
         frameCards()
     }

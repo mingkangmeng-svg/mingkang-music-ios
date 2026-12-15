@@ -258,6 +258,7 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
     private let chevLabel = UILabel()
     private(set) var downloadState: DownloadState = .normal
     private var coverLoaded = false
+    private var coverRequest = 0
     var hasLoadedCover: Bool { coverLoaded }
 
     init(song: Song, options: Options = Options()) {
@@ -501,8 +502,11 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
         nameLabel.text = newSong.name
         subLabel.text = newSong.subtitle
         coverLoaded = false
+        coverRequest += 1
+        ImageLoader.shared.cancelLoad(for: cover)
+        cover.layer.removeAllAnimations()
         cover.loadKey = nil
-        cover.image = nil
+        UIView.performWithoutAnimation { cover.image = nil }
         setDownloadState(Store.shared.isDownloaded(newSong) ? .done : .normal)
         refreshFav(animated: false)
         refreshPlayingState()
@@ -512,11 +516,18 @@ final class SongRowView: UIView, UIGestureRecognizerDelegate {
         if Store.shared.isDownloaded(song) { setDownloadState(.done) }
     }
 
-    /// 封面延迟到即将进入可视区域时再加载，长列表首屏不再一次性解码 / 请求几十张图
-    func loadCoverIfNeeded() {
+    /// 封面延迟到即将进入可视区域时再加载，长列表首屏不再一次性解码 / 请求几十张图。
+    /// 加载失败（弱网、接口临时失效）时清掉已加载标记，允许滚动停止 / 刷新时自动重试，不会永久留白。
+    func loadCoverIfNeeded(force: Bool = false) {
+        if force { coverLoaded = false }
         guard !coverLoaded else { return }
         coverLoaded = true
-        Services.loadCover(for: song, into: cover, size: 120)
+        coverRequest += 1
+        let stamp = coverRequest
+        Services.loadCover(for: song, into: cover, size: 120) { [weak self] ok in
+            guard let self = self, !ok, self.coverRequest == stamp else { return }
+            self.coverLoaded = false
+        }
     }
 }
 
