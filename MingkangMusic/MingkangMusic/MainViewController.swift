@@ -201,6 +201,8 @@ final class SongListView: UIView {
     private var heightConstraint: NSLayoutConstraint!
     private var visibleCards: [Int: SongCardView] = [:]
     private var recycled: [SongCardView] = []
+    private var coverPrefetchTickets: [Int: ImageLoader.Ticket] = [:]
+    private var prefetchAttempted = Set<Int>()
     private let emptyLabel = UILabel()
 
     override init(frame: CGRect) {
@@ -248,10 +250,38 @@ final class SongListView: UIView {
         }
     }
 
+    private func cancelAllCoverPrefetches() {
+        for (_, ticket) in coverPrefetchTickets { ImageLoader.shared.cancel(ticket) }
+        coverPrefetchTickets.removeAll()
+        prefetchAttempted.removeAll()
+    }
+
+    /// 只提前准备视口之后 6 张，避免快速滚动时把整份推荐列表都下载一遍。
+    private func prefetchCovers(after lastVisible: Int) {
+        guard lastVisible >= 0, lastVisible + 1 < rows.count else {
+            cancelAllCoverPrefetches()
+            return
+        }
+        let end = min(rows.count - 1, lastVisible + 6)
+        let wanted = Set((lastVisible + 1)...end)
+        let expired = coverPrefetchTickets.keys.filter { !wanted.contains($0) }
+        for index in expired {
+            if let ticket = coverPrefetchTickets.removeValue(forKey: index) {
+                ImageLoader.shared.cancel(ticket)
+            }
+        }
+        prefetchAttempted.formIntersection(wanted)
+        for index in wanted where visibleCards[index] == nil && !prefetchAttempted.contains(index) {
+            prefetchAttempted.insert(index)
+            coverPrefetchTickets[index] = Services.prefetchCover(for: rows[index], size: 120)
+        }
+    }
+
     func setRows(_ newRows: [Song], scrollView: UIScrollView) {
         let oldRows = rows
         let oldOffset = scrollView.contentOffset
         let anchor = viewportAnchor(in: scrollView)
+        cancelAllCoverPrefetches()
         rows = newRows
         // 原地刷新时，同一位置还是同一首歌的可见卡片直接保留，避免封面闪一下；其余回收复用
         let dropped = visibleCards.filter { entry in
@@ -278,6 +308,7 @@ final class SongListView: UIView {
     }
 
     func recycleAll() {
+        cancelAllCoverPrefetches()
         for (_, card) in visibleCards {
             card.removeFromSuperview()
             recycled.append(card)
@@ -306,6 +337,7 @@ final class SongListView: UIView {
     func updateVisible(in scrollView: UIScrollView, force: Bool = false) {
         if !force, superview == nil { return }
         guard !rows.isEmpty else {
+            cancelAllCoverPrefetches()
             for (_, card) in visibleCards {
                 card.removeFromSuperview()
                 recycled.append(card)
@@ -316,6 +348,7 @@ final class SongListView: UIView {
         let rect = scrollView.convert(scrollView.bounds, to: self).insetBy(dx: 0, dy: -360)
         let step = rowHeight + spacing
         if rect.maxY < 0 || rect.minY > contentHeight {
+            cancelAllCoverPrefetches()
             for (_, card) in visibleCards {
                 card.removeFromSuperview()
                 recycled.append(card)
@@ -356,6 +389,7 @@ final class SongListView: UIView {
                 visibleCards[i]?.row.loadCoverIfNeeded()
             }
         }
+        prefetchCovers(after: last)
         frameCards()
     }
 
@@ -1145,9 +1179,14 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
             var list: [Song] = []
             let store = Store.shared
             if store.neteaseLoggedIn {
-                list += (try? await NeteaseAPI.dailySongs(cookie: store.state.cookie)) ?? []
+                // 两个推荐来源并行返回，列表和首屏封面不再等待网易云完成后才开始请求波点。
+                async let neteaseSongs = NeteaseAPI.dailySongs(cookie: store.state.cookie)
+                async let bodianSongs = BodianAPI.recommend()
+                list += (try? await neteaseSongs) ?? []
+                list += (try? await bodianSongs) ?? []
+            } else {
+                list += (try? await BodianAPI.recommend()) ?? []
             }
-            list += (try? await BodianAPI.recommend()) ?? []
             await MainActor.run {
                 guard g == self.gen, self.curTab == .home, self.sub == nil else { return }
                 if silent {
@@ -1576,6 +1615,8 @@ final class MainViewController: UIViewController, UIScrollViewDelegate, UITextFi
         clearContent()
         let list = dedupeSongs(input)
         shown = list
+        // 布局前先启动首屏封面预取；卡片随后加载同地址时共享请求，不会重复下载。
+        Services.prefetchCovers(for: Array(list.prefix(12)), size: 120)
 
         if dailyBanner {
             let banner = HotBannerView(title: "热歌榜", sub: "点这里查看热歌榜")

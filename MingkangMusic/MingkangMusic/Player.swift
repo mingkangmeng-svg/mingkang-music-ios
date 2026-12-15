@@ -274,11 +274,6 @@ final class Player {
                 }
             }
             Task { @MainActor in
-                if reason == .oldDeviceUnavailable, wasAirPlay, !self.publishNowPlaying, !self.externalOutputActive {
-                    // 前台断开 AirPlay：收回媒体信息，灵动岛不再常驻
-                    MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-                    MPNowPlayingInfoCenter.default().playbackState = .stopped
-                }
                 if reason == .oldDeviceUnavailable {
                     // 只有上一个输出是耳机 / 蓝牙等私密设备时才暂停；AirPlay 断开继续用本机扬声器播放
                     if wasPrivateOutput && !wasAirPlay {
@@ -289,6 +284,9 @@ final class Player {
                     // AirPlay / 蓝牙 / 车机刚接入时，接收端错过了开播时发的歌名、封面，这里重新发一遍
                     self.republishMetadata()
                 }
+                // 路由变化可能发生在 sceneDidBecomeActive 之后。只要 App 在前台，
+                // 无论 AirPlay 是刚接入还是刚断开，都不能保留旧的系统媒体卡片。
+                if !self.publishNowPlaying { self.clearNowPlaying() }
             }
         }
     }
@@ -813,37 +811,35 @@ final class Player {
 
     /// 根据前后台切换系统媒体信息：前台清空（灵动岛不出现），后台 / 锁屏时重新完整发布。
     func setNowPlayingVisible(_ visible: Bool) {
-        guard publishNowPlaying != visible else { return }
         publishNowPlaying = visible
         if visible {
             updateNowPlaying(forceElapsed: true)
-        } else if !externalOutputActive {
-            // 正在 AirPlay / 投屏时保留信息，电视和音箱才能继续显示歌名、歌手、封面、歌词
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-            MPNowPlayingInfoCenter.default().playbackState = .stopped
+        } else {
+            // 即使 AirPlay 仍在连接，回到前台也必须收回系统媒体信息。
+            // AirPlay 接收端继续使用 AVPlayerItem.externalMetadata，不依赖前台保留 nowPlayingInfo。
+            // 不在状态没变化时提前 return，才能清掉路由回调晚于前台回调而留下的媒体卡片。
+            clearNowPlaying()
         }
     }
 
-    /// 当前是否输出到 AirPlay / 外接屏幕（电视、HomePod、Apple TV 等）
-    private var externalOutputActive: Bool {
-        if AVAudioSession.sharedInstance().currentRoute.outputs.contains(where: { $0.portType == .airPlay }) {
-            return true
-        }
-        return UIScreen.screens.count > 1
+    private func clearNowPlaying() {
+        let center = MPNowPlayingInfoCenter.default()
+        if center.nowPlayingInfo != nil { center.nowPlayingInfo = nil }
+        if center.playbackState != .stopped { center.playbackState = .stopped }
     }
 
     private func updateNowPlaying(durationOverride: Double? = nil, elapsedOverride: Double? = nil,
                                   forceElapsed: Bool = false) {
-        guard let song = currentSong else {
-            if MPNowPlayingInfoCenter.default().nowPlayingInfo != nil {
-                MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-                MPNowPlayingInfoCenter.default().playbackState = .stopped
-            }
+        // 前台始终不发布系统媒体信息，并主动清掉 AirPlay / 路由回调可能留下的旧值。
+        // 后台和锁屏才发布；AirPlay 的歌曲信息同时由 externalMetadata 独立维护。
+        guard publishNowPlaying else {
+            clearNowPlaying()
             return
         }
-        // 前台不向系统提交媒体信息，避免应用内也呼出灵动岛媒体卡片；
-        // 但 AirPlay / 投屏时接收端只认这份信息，必须照常发布
-        guard publishNowPlaying || externalOutputActive else { return }
+        guard let song = currentSong else {
+            clearNowPlaying()
+            return
+        }
         var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
         info[MPMediaItemPropertyTitle] = song.name
         info[MPMediaItemPropertyArtist] = song.artist.isEmpty ? "未知歌手" : song.artist

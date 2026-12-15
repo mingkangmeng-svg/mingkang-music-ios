@@ -4,7 +4,7 @@ import ImageIO
 // MARK: - Image loading
 
 private let imageAssocKey = NSObject()
-private let imageTaskAssocKey = NSObject()
+private let imageTicketAssocKey = NSObject()
 private let imageTokenAssocKey = NSObject()
 
 extension UIImageView {
@@ -12,9 +12,9 @@ extension UIImageView {
         get { objc_getAssociatedObject(self, UnsafeRawPointer(Unmanaged.passUnretained(imageAssocKey).toOpaque())) as? String }
         set { objc_setAssociatedObject(self, UnsafeRawPointer(Unmanaged.passUnretained(imageAssocKey).toOpaque()), newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
     }
-    fileprivate var loadTask: URLSessionDataTask? {
-        get { objc_getAssociatedObject(self, UnsafeRawPointer(Unmanaged.passUnretained(imageTaskAssocKey).toOpaque())) as? URLSessionDataTask }
-        set { objc_setAssociatedObject(self, UnsafeRawPointer(Unmanaged.passUnretained(imageTaskAssocKey).toOpaque()), newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
+    fileprivate var loadTicket: ImageLoader.Ticket? {
+        get { objc_getAssociatedObject(self, UnsafeRawPointer(Unmanaged.passUnretained(imageTicketAssocKey).toOpaque())) as? ImageLoader.Ticket }
+        set { objc_setAssociatedObject(self, UnsafeRawPointer(Unmanaged.passUnretained(imageTicketAssocKey).toOpaque()), newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
     }
     fileprivate var loadToken: String? {
         get { objc_getAssociatedObject(self, UnsafeRawPointer(Unmanaged.passUnretained(imageTokenAssocKey).toOpaque())) as? String }
@@ -24,17 +24,36 @@ extension UIImageView {
 
 final class ImageLoader {
     static let shared = ImageLoader()
+
+    /// 一次网络请求可被多个视图 / 预取订阅共享；取消某一个订阅不会误伤其他订阅。
+    final class Ticket {
+        let id = UUID()
+        let key: String
+        fileprivate init(key: String) { self.key = key }
+    }
+
+    private final class InFlight {
+        var task: URLSessionDataTask?
+        var observers: [UUID: (UIImage?) -> Void] = [:]
+    }
+
     private let cache = NSCache<NSString, UIImage>()
     private let session: URLSession
+    /// 只在主线程增删，网络完成后也切回主线程统一收尾。
+    private var inFlight: [String: InFlight] = [:]
     /// 列表快速滚动时关闭封面淡入，避免大量 UIView.transition 叠加掉帧
     var suppressFade = false
 
     private init() {
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 15
+        cfg.timeoutIntervalForRequest = 12
+        cfg.timeoutIntervalForResource = 30
+        cfg.httpMaximumConnectionsPerHost = 8
+        cfg.waitsForConnectivity = false
         cfg.requestCachePolicy = .returnCacheDataElseLoad
         cfg.urlCache = URLCache(memoryCapacity: 40 * 1024 * 1024, diskCapacity: 200 * 1024 * 1024, diskPath: "mkimages")
         session = URLSession(configuration: cfg)
+        cache.countLimit = 300
         cache.totalCostLimit = 64 * 1024 * 1024
     }
 
@@ -52,16 +71,29 @@ final class ImageLoader {
         return UIImage(cgImage: cg)
     }
 
-    /// 取消某个视图上还没完成的图片请求：列表快速滚动 / 卡片复用时避免旧请求继续排队占满连接
+    private func cacheKey(_ url: String, maxPixel: CGFloat) -> String {
+        "\(Int(maxPixel.rounded()))|\(url)"
+    }
+
+    /// 取消视图自己的订阅；同地址仍被其他视图或预取使用时，底层请求继续完成并进入缓存。
     func cancelLoad(for view: UIImageView) {
-        view.loadTask?.cancel()
-        view.loadTask = nil
+        cancel(view.loadTicket)
+        view.loadTicket = nil
         view.loadToken = nil
     }
 
-    func load(_ urlString: String, into view: UIImageView, completion: ((Bool) -> Void)? = nil) {
-        view.loadTask?.cancel()
-        view.loadTask = nil
+    func cancel(_ ticket: Ticket?) {
+        guard let ticket = ticket, let running = inFlight[ticket.key] else { return }
+        running.observers.removeValue(forKey: ticket.id)
+        if running.observers.isEmpty {
+            running.task?.cancel()
+            inFlight.removeValue(forKey: ticket.key)
+        }
+    }
+
+    func load(_ urlString: String, into view: UIImageView, maxPixel: CGFloat = 720,
+              completion: ((Bool) -> Void)? = nil) {
+        cancelLoad(for: view)
         let token = UUID().uuidString
         view.loadToken = token
         if urlString.isEmpty {
@@ -70,48 +102,104 @@ final class ImageLoader {
             completion?(false)
             return
         }
-        // 换了图片地址（换歌 / 复用 cell）：先清掉上一张，避免继续显示旧封面
-        let isNewTarget = view.loadKey != urlString
-        view.loadKey = urlString
-        if let hit = cache.object(forKey: urlString as NSString) {
+        guard URL(string: urlString) != nil else {
+            view.loadKey = nil
+            view.image = nil
+            completion?(false)
+            return
+        }
+        let key = cacheKey(urlString, maxPixel: maxPixel)
+        // 换了图片地址 / 尺寸（换歌 / 复用卡片）：先清掉上一张，避免继续显示旧封面
+        let isNewTarget = view.loadKey != key
+        view.loadKey = key
+        if let hit = cache.object(forKey: key as NSString) {
             applyImage(hit, to: view, fade: isNewTarget)
             completion?(true)
             return
         }
         if isNewTarget { view.image = nil }
-        guard let url = URL(string: urlString) else {
-            view.image = nil
-            completion?(false)
-            return
-        }
-        var req = URLRequest(url: url)
-        req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
-        let task = session.dataTask(with: req) { [weak self] data, response, _ in
-            let okStatus: Bool
-            if let http = response as? HTTPURLResponse { okStatus = (200..<300).contains(http.statusCode) } else { okStatus = true }
-            guard okStatus, let data = data, data.count > 512, let raw = UIImage(data: data),
-                  raw.size.width > 0, raw.size.height > 0 else {
-                DispatchQueue.main.async {
-                    guard view.loadKey == urlString, view.loadToken == token else { return }
-                    view.loadTask = nil
-                    view.image = nil
-                    completion?(false)
-                }
+        view.loadTicket = subscribe(urlString, maxPixel: maxPixel, priority: URLSessionTaskHighPriority) {
+            [weak self, weak view] image in
+            guard let self = self, let view = view,
+                  view.loadKey == key, view.loadToken == token else { return }
+            view.loadTicket = nil
+            guard let image = image else {
+                view.image = nil
+                completion?(false)
                 return
             }
-            // 后台线程降采样解码：封面最长边限制在 720px，内存占用和滚动卡顿都明显下降
-            let decoded = ImageLoader.downsample(data: data, maxPixel: 720) ?? raw
-            let cost = Int(decoded.size.width * decoded.size.height * decoded.scale * decoded.scale * 4)
-            self?.cache.setObject(decoded, forKey: urlString as NSString, cost: cost)
+            self.applyImage(image, to: view, fade: true)
+            completion?(true)
+        }
+    }
+
+    /// 相同 URL + 解码尺寸只发起一次网络请求；可视视图会把预取请求提升为高优先级。
+    private func subscribe(_ urlString: String, maxPixel: CGFloat, priority: Float,
+                           completion: @escaping (UIImage?) -> Void) -> Ticket? {
+        let key = cacheKey(urlString, maxPixel: maxPixel)
+        if let hit = cache.object(forKey: key as NSString) {
+            completion(hit)
+            return nil
+        }
+        guard let url = URL(string: urlString) else {
+            completion(nil)
+            return nil
+        }
+        let ticket = Ticket(key: key)
+        if let running = inFlight[key] {
+            running.observers[ticket.id] = completion
+            running.task?.priority = max(running.task?.priority ?? priority, priority)
+            return ticket
+        }
+
+        let running = InFlight()
+        running.observers[ticket.id] = completion
+        inFlight[key] = running
+        var req = URLRequest(url: url)
+        req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        let task = session.dataTask(with: req) { [weak self, weak running] data, response, _ in
+            let okStatus: Bool
+            if let http = response as? HTTPURLResponse {
+                okStatus = (200..<300).contains(http.statusCode)
+            } else {
+                okStatus = true
+            }
+            var decoded: UIImage?
+            if okStatus, let data = data, data.count > 512 {
+                // 直接让 ImageIO 解出目标尺寸，不再先完整解码原图再降采样。
+                decoded = ImageLoader.downsample(data: data, maxPixel: maxPixel) ?? UIImage(data: data)
+                let width = decoded?.size.width ?? 0
+                let height = decoded?.size.height ?? 0
+                if width <= 0 || height <= 0 { decoded = nil }
+            }
             DispatchQueue.main.async {
-                guard view.loadKey == urlString, view.loadToken == token else { return }
-                view.loadTask = nil
-                self?.applyImage(decoded, to: view, fade: true)
-                completion?(true)
+                guard let self = self, let running = running else { return }
+                self.finish(running, key: key, image: decoded)
             }
         }
-        view.loadTask = task
+        running.task = task
+        task.priority = priority
         task.resume()
+        return ticket
+    }
+
+    private func finish(_ running: InFlight, key: String, image: UIImage?) {
+        // 最后一个订阅取消后可能已有同 key 新请求，旧请求的回调不能误收尾新请求。
+        guard inFlight[key] === running else { return }
+        inFlight.removeValue(forKey: key)
+        if let image = image {
+            let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+            cache.setObject(image, forKey: key as NSString, cost: cost)
+        }
+        let observers = running.observers.values
+        running.observers.removeAll()
+        for observer in observers { observer(image) }
+    }
+
+    /// 提前下载并解码即将出现的列表封面；返回的 Ticket 可在滚远后取消预取订阅。
+    @discardableResult
+    func prefetch(_ urlString: String, maxPixel: CGFloat = 240) -> Ticket? {
+        subscribe(urlString, maxPixel: maxPixel, priority: URLSessionTaskLowPriority) { _ in }
     }
 
     /// 新封面出现时做一下淡入，减少列表 / 播放页换图时的突兀感。
@@ -137,8 +225,7 @@ final class ImageLoader {
     }
 
     func loadFile(_ path: String, into view: UIImageView, completion: ((Bool) -> Void)? = nil) {
-        view.loadTask?.cancel()
-        view.loadTask = nil
+        cancelLoad(for: view)
         let token = UUID().uuidString
         view.loadToken = token
         guard FileManager.default.fileExists(atPath: path) else {
@@ -479,12 +566,37 @@ enum Services {
             } else {
                 c += (c.contains("?") ? "&" : "?") + param
             }
+        } else if size <= 240,
+                  URL(string: c)?.host?.lowercased().contains("kuwo.cn") == true,
+                  c.range(of: "/star/albumcover/[0-9]+/", options: .regularExpression) != nil {
+            // 波点推荐接口同时提供 800px 与 240px：列表 / 迷你播放器只取 240px，
+            // 避免为了 56pt 的显示尺寸下载约 6 倍体积的大图；播放页仍使用原始 800px。
+            c = c.replacingOccurrences(of: "/star/albumcover/[0-9]+/", with: "/star/albumcover/240/",
+                                       options: .regularExpression)
         }
         return c
     }
 
     static func coverURLString(for song: Song, size: Int) -> String {
         normalizeCoverURL(song.pic, size: size)
+    }
+
+    /// 56pt 列表封面在 3x 屏只需 168px；240px 已留有余量，避免按 720px 解码拖慢首屏。
+    private static func imageDecodeSize(for coverSize: Int) -> CGFloat {
+        CGFloat(max(240, min(720, coverSize * 2)))
+    }
+
+    /// 预取已有直链的封面；无直链的歌曲仍在进入列表时走原有解析与失败兜底流程。
+    @discardableResult
+    static func prefetchCover(for song: Song, size: Int = 120) -> ImageLoader.Ticket? {
+        guard Store.shared.localArtPath(for: song) == nil else { return nil }
+        let url = coverURLString(for: song, size: size)
+        guard !url.isEmpty else { return nil }
+        return ImageLoader.shared.prefetch(url, maxPixel: imageDecodeSize(for: size))
+    }
+
+    static func prefetchCovers(for songs: [Song], size: Int = 120) {
+        for song in songs { prefetchCover(for: song, size: size) }
     }
 
     /// 绕过 song.pic 重新去接口要一次封面地址（旧缓存里封面地址失效/为空时兜底）。
@@ -520,8 +632,9 @@ enum Services {
     private static func loadNetworkCover(for song: Song, into view: UIImageView, size: Int,
                                          completion: ((Bool) -> Void)? = nil) {
         let url = coverURLString(for: song, size: size)
+        let decodeSize = imageDecodeSize(for: size)
         if !url.isEmpty {
-            ImageLoader.shared.load(url, into: view) { ok in
+            ImageLoader.shared.load(url, into: view, maxPixel: decodeSize) { ok in
                 if ok {
                     completion?(true)
                     return
@@ -540,7 +653,7 @@ enum Services {
                             completion?(false)
                             return
                         }
-                        ImageLoader.shared.load(alt, into: view) { ok in completion?(ok) }
+                        ImageLoader.shared.load(alt, into: view, maxPixel: decodeSize) { ok in completion?(ok) }
                     }
                 }
             }
@@ -565,7 +678,7 @@ enum Services {
                     view.image = nil
                     completion?(false)
                 } else {
-                    ImageLoader.shared.load(norm, into: view) { ok in completion?(ok) }
+                    ImageLoader.shared.load(norm, into: view, maxPixel: decodeSize) { ok in completion?(ok) }
                 }
             }
         }
