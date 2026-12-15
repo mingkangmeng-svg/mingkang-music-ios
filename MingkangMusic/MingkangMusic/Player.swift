@@ -159,6 +159,10 @@ final class Player {
     /// 否则系统正在生成新封面的模糊背景时又被整份 nowPlayingInfo（连带封面）刷新打断，背景过渡会卡顿。
     private var artworkLockUntil: TimeInterval = 0
     private var lyricPublishDeferred = false
+    /// 是否允许向系统提交 Now Playing 信息（锁屏 / 控制中心 / 灵动岛来源）。
+    /// 前台不提交：否则系统一检测到 nowPlayingInfo 就会在灵动岛常驻媒体卡片；
+    /// 只有退到后台 / 锁屏后才发布，回到前台立即清掉，做到“退出应用后才出现”。
+    private var publishNowPlaying = false
 
     private init() {
         av.volume = Float(max(0, min(1, Store.shared.state.settings.volume)))
@@ -800,12 +804,29 @@ final class Player {
 
     // MARK: - 锁屏信息
 
+    /// 根据前后台切换系统媒体信息：前台清空（灵动岛不出现），后台 / 锁屏时重新完整发布。
+    func setNowPlayingVisible(_ visible: Bool) {
+        guard publishNowPlaying != visible else { return }
+        publishNowPlaying = visible
+        if visible {
+            updateNowPlaying(forceElapsed: true)
+        } else {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            MPNowPlayingInfoCenter.default().playbackState = .stopped
+        }
+    }
+
     private func updateNowPlaying(durationOverride: Double? = nil, elapsedOverride: Double? = nil,
                                   forceElapsed: Bool = false) {
         guard let song = currentSong else {
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            if MPNowPlayingInfoCenter.default().nowPlayingInfo != nil {
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+                MPNowPlayingInfoCenter.default().playbackState = .stopped
+            }
             return
         }
+        // 前台不向系统提交媒体信息，避免应用内也呼出灵动岛媒体卡片
+        guard publishNowPlaying else { return }
         var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
         info[MPMediaItemPropertyTitle] = song.name
         info[MPMediaItemPropertyArtist] = song.artist.isEmpty ? "未知歌手" : song.artist

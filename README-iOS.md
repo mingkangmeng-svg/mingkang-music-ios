@@ -483,3 +483,9 @@ MingkangMusic/
 - **加载失败允许自动重试**：`SongRowView.loadCoverIfNeeded` 记录请求序号，封面加载失败时清除 `coverLoaded` 标记；滚动停止（`updateVisible(force: true)`）和列表原地刷新时补扫一次可视区域，弱网或接口临时失效后封面可以自动恢复，不再永久留白。
 - **保留卡片也补加载封面**：`SongListView.setRows` 保留同位置同歌曲卡片后，统一调用 `loadCoverIfNeeded()`；如果歌曲 key 相同但封面地址 `pic` 变化，`rebind` 清空旧图后会重新加载新封面。
 - **清理复用残影**：`rebind` 取消旧图请求、移除图层动画并在无动画事务中清空旧图，避免复用瞬间闪出上一首歌的封面或淡入动画残留。
+
+## 灵动岛仅在退出应用 / 锁屏后出现
+
+- 问题原因：应用在播放时只要向系统写入 `MPNowPlayingInfoCenter` 的 `nowPlayingInfo` 并置为播放状态，系统就会把它当成“正在播放的媒体”，在灵动岛常驻媒体卡片；这跟应用在前台还是后台无关。之前切歌、歌词、缓冲状态刷新都会持续写入，所以应用内也会呼出灵动岛。
+- 现在由场景生命周期控制发布时机：`SceneDelegate.sceneDidEnterBackground` 时调用 `Player.setNowPlayingVisible(true)` 完整发布当前歌曲信息（歌名、歌手、封面、进度、歌词、播放状态），锁屏 / 控制中心 / 灵动岛此时才出现；`sceneDidBecomeActive` 回到应用内时调用 `setNowPlayingVisible(false)`，把 `nowPlayingInfo` 清空并把 `playbackState` 置为 `.stopped`，灵动岛立即收起。
+- 前台播放期间 `updateNowPlaying` 直接跳过系统写入，切歌、歌词行刷新、缓冲状态变化都不会触发灵动岛弹出；后台自动切歌仍照常刷新锁屏信息与封面。AirPlay 的 `externalMetadata` 不受影响。
