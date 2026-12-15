@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import AVFoundation
 import MediaPlayer
+import AVKit
 
 /// 播放引擎：AVPlayer 队列播放 + 后台播放 + 锁屏/控制中心控制。
 ///
